@@ -1,0 +1,289 @@
+import { Bot, InlineKeyboard, InputFile } from 'grammy';
+import { loadUser, saveUser, serial } from './store.js';
+import { runAgent, resetHistory } from './agent.js';
+import { transcribe } from './llm/stt.js';
+import { buildPdf } from './export/pdf.js';
+import { buildXlsx } from './export/xlsx.js';
+import * as E from './estimate.js';
+
+const token = process.env.TELEGRAM_BOT_TOKEN;
+if (!token) {
+  console.error('Не задан TELEGRAM_BOT_TOKEN (см. .env.example)');
+  process.exit(1);
+}
+const allowed = new Set((process.env.ALLOWED_USER_IDS || '').split(',').map((s) => s.trim()).filter(Boolean));
+
+const bot = new Bot(token);
+const undoStack = new Map(); // userId -> функция отката последнего изменения
+
+const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const num = (n) => String(n).replace('.', ',');
+
+function chunks(text, size = 3800) {
+  const out = [];
+  let cur = '';
+  for (const line of text.split('\n')) {
+    if ((cur + '\n' + line).length > size) { out.push(cur); cur = line; } else cur = cur ? cur + '\n' + line : line;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+function keyboard(hasItems, canUndo) {
+  const kb = new InlineKeyboard();
+  if (hasItems) kb.text('📋 Смета', 'act:show').text('📄 PDF', 'act:pdf').text('📊 Excel', 'act:xlsx').row();
+  if (canUndo) kb.text('↩️ Отменить', 'act:undo');
+  kb.text('🆕 Новая', 'act:new').text('🗂 Мои сметы', 'act:list');
+  return kb;
+}
+
+function summaryHtml(user, est) {
+  const t = E.totals(user, est);
+  const head = [`<b>${esc(est.name)}</b>`];
+  if (est.client) head.push(`Клиент: ${esc(est.client)}`);
+  if (est.address) head.push(`Объект: ${esc(est.address)}`);
+  const lines = [head.join('\n'), ''];
+  for (const r of E.buildRows(user, est)) {
+    if (r.type === 'cat') lines.push(`\n<b>${esc(r.title)}</b>`);
+    else lines.push(`${esc(r.code)} ${esc(r.name)} — ${num(r.qty)} ${esc(r.unit)} × ${E.fmt(r.price)} = <b>${E.fmt(r.sum)}</b>`);
+  }
+  if (!t.count) lines.push('Пока нет ни одной позиции.');
+  if (t.adjustments.length) {
+    lines.push('', `Сумма по позициям: ${E.fmt(t.subtotal)}`);
+    for (const a of t.adjustments) lines.push(`${esc(a.label)} (${a.percent > 0 ? '+' : ''}${num(a.percent)}%): ${a.amount > 0 ? '+' : ''}${E.fmt(a.amount)}`);
+  }
+  lines.push('', `<b>ИТОГО: ${E.fmt(t.total)} ${E.CURRENCY}</b>`);
+  return lines.join('\n');
+}
+
+async function sendSummary(ctx, user, est, kb) {
+  const parts = chunks(summaryHtml(user, est));
+  for (let i = 0; i < parts.length; i++) {
+    await ctx.reply(parts[i], { parse_mode: 'HTML', reply_markup: i === parts.length - 1 ? kb : undefined });
+  }
+}
+
+const safeName = (est) => (est.name || 'Смета').replace(/[\\/:*?"<>|]/g, '_');
+
+async function sendFile(ctx, user, est, kind) {
+  if (!E.totals(user, est).count) return ctx.reply('В смете пока нет позиций.');
+  await ctx.replyWithChatAction('upload_document');
+  if (kind === 'pdf') return ctx.replyWithDocument(new InputFile(await buildPdf(user, est), `${safeName(est)}.pdf`));
+  if (kind === 'xlsx') return ctx.replyWithDocument(new InputFile(await buildXlsx(user, est), `${safeName(est)}.xlsx`));
+  return ctx.replyWithDocument(
+    new InputFile(Buffer.from(JSON.stringify(E.toPwaPayload(user, est), null, 2)), `${safeName(est)}.json`),
+    { caption: 'Файл для приложения «Смета электрика»: меню → 📥 импорт.' }
+  );
+}
+
+// ---------- доступ ----------
+bot.use(async (ctx, next) => {
+  const id = String(ctx.from?.id || '');
+  if (!id) return;
+  if (allowed.size === 0 || !allowed.has(id)) {
+    if (ctx.chat?.type === 'private') {
+      await ctx.reply(`Доступ закрыт. Ваш Telegram ID: ${id}\nВладелец бота должен добавить его в ALLOWED_USER_IDS.`);
+    }
+    return;
+  }
+  return next();
+});
+
+const HELP =
+  'Я составляю смету по вашему прайсу. Просто пишите или говорите, что нужно сделать:\n\n' +
+  '🎤 «Кухня: 6 розеток в кирпиче, скрыто, кабеля 40 метров, штробы 25. Ещё вытяжка в ванной»\n' +
+  '📷 Пришлите фото рукописного списка — я прочитаю и внесу\n' +
+  '✏️ «Убери вытяжку», «сделай розеток 8», «скидка 5%», «клиент Иванов, ул. Ленина 5»\n\n' +
+  'Команды:\n' +
+  '/smeta — показать текущую смету\n' +
+  '/pdf, /xlsx — выгрузить файл\n' +
+  '/app — файл для приложения-PWA\n' +
+  '/new — новая смета, /list — мои сметы\n' +
+  '/undo — отменить последнее изменение';
+
+bot.command(['start', 'help'], (ctx) => ctx.reply(HELP));
+
+bot.command('smeta', (ctx) => serial(ctx.from.id, async () => {
+  const user = loadUser(ctx.from.id);
+  const est = E.activeEstimate(user);
+  if (!est) return ctx.reply('Смета ещё не создана. Просто опишите работы.');
+  await sendSummary(ctx, user, est, keyboard(true, undoStack.has(ctx.from.id)));
+}));
+
+for (const kind of ['pdf', 'xlsx', 'app']) {
+  bot.command(kind, (ctx) => serial(ctx.from.id, async () => {
+    const user = loadUser(ctx.from.id);
+    const est = E.activeEstimate(user);
+    if (!est) return ctx.reply('Смета ещё не создана.');
+    await sendFile(ctx, user, est, kind === 'app' ? 'json' : kind);
+  }));
+}
+
+bot.command('new', (ctx) => serial(ctx.from.id, async () => {
+  const user = loadUser(ctx.from.id);
+  const est = E.newEstimate(ctx.match.trim() || undefined);
+  user.estimates[est.id] = est;
+  user.activeId = est.id;
+  saveUser(ctx.from.id);
+  undoStack.delete(ctx.from.id);
+  resetHistory(ctx.from.id);
+  await ctx.reply(`Создана «${est.name}». Диктуйте работы.`);
+}));
+
+async function listEstimates(ctx, user) {
+  const all = Object.values(user.estimates).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 15);
+  if (!all.length) return ctx.reply('Смет пока нет.');
+  const kb = new InlineKeyboard();
+  for (const e of all) {
+    kb.text(`${e.id === user.activeId ? '✅ ' : ''}${e.name} — ${E.fmt(E.totals(user, e).total)}`, `sw:${e.id}`).row();
+  }
+  return ctx.reply('Ваши сметы (нажмите, чтобы переключиться):', { reply_markup: kb });
+}
+bot.command('list', (ctx) => serial(ctx.from.id, () => listEstimates(ctx, loadUser(ctx.from.id))));
+
+async function doUndo(ctx) {
+  const undo = undoStack.get(ctx.from.id);
+  if (!undo) return ctx.reply('Нечего отменять.');
+  const user = loadUser(ctx.from.id);
+  undo();
+  undoStack.delete(ctx.from.id);
+  resetHistory(ctx.from.id); // чтобы ИИ не опирался на отменённое
+  saveUser(ctx.from.id);
+  const est = E.activeEstimate(user);
+  await ctx.reply('↩️ Отменил последнее изменение.');
+  if (est) await sendSummary(ctx, user, est, keyboard(true, false));
+}
+bot.command('undo', (ctx) => serial(ctx.from.id, () => doUndo(ctx)));
+
+bot.on('callback_query:data', (ctx) => serial(ctx.from.id, async () => {
+  const data = ctx.callbackQuery.data;
+  await ctx.answerCallbackQuery().catch(() => {});
+  const user = loadUser(ctx.from.id);
+  const est = E.activeEstimate(user);
+  if (data === 'act:show') return est ? sendSummary(ctx, user, est, keyboard(true, undoStack.has(ctx.from.id))) : null;
+  if (data === 'act:pdf') return est && sendFile(ctx, user, est, 'pdf');
+  if (data === 'act:xlsx') return est && sendFile(ctx, user, est, 'xlsx');
+  if (data === 'act:undo') return doUndo(ctx);
+  if (data === 'act:list') return listEstimates(ctx, user);
+  if (data === 'act:new') {
+    const n = E.newEstimate();
+    user.estimates[n.id] = n;
+    user.activeId = n.id;
+    saveUser(ctx.from.id);
+    undoStack.delete(ctx.from.id);
+    resetHistory(ctx.from.id);
+    return ctx.reply('Создана новая смета. Диктуйте работы (можно сразу назвать клиента и адрес).');
+  }
+  if (data.startsWith('sw:')) {
+    const target = user.estimates[data.slice(3)];
+    if (!target) return ctx.reply('Смета не найдена.');
+    user.activeId = target.id;
+    saveUser(ctx.from.id);
+    undoStack.delete(ctx.from.id);
+    resetHistory(ctx.from.id);
+    return sendSummary(ctx, user, target, keyboard(true, false));
+  }
+}));
+
+// ---------- обработка сообщений ----------
+
+async function download(ctx, fileId) {
+  const f = await ctx.api.getFile(fileId);
+  if (f.file_size && f.file_size > 19 * 1024 * 1024) throw new Error('Файл слишком большой (лимит Telegram для ботов — 20 МБ)');
+  const res = await fetch(`https://api.telegram.org/file/bot${token}/${f.file_path}`);
+  if (!res.ok) throw new Error(`Не удалось скачать файл из Telegram (${res.status})`);
+  return Buffer.from(await res.arrayBuffer());
+}
+
+function withTyping(ctx, fn) {
+  const tick = () => ctx.replyWithChatAction('typing').catch(() => {});
+  tick();
+  const timer = setInterval(tick, 4500);
+  return fn().finally(() => clearInterval(timer));
+}
+
+async function handleInput(ctx, input) {
+  const userId = ctx.from.id;
+  return serial(userId, () => withTyping(ctx, async () => {
+    const user = loadUser(userId);
+    try {
+      const { reply, changed, undo } = await runAgent(userId, user, input);
+      if (changed) { undoStack.set(userId, undo); saveUser(userId); }
+      const est = E.activeEstimate(user);
+      const t = est ? E.totals(user, est) : null;
+      const footer = t && t.count ? `\n\n💰 Итого: ${E.fmt(t.total)} ${E.CURRENCY} · ${t.count} поз.` : '';
+      const parts = chunks(reply + footer);
+      for (let i = 0; i < parts.length; i++) {
+        await ctx.reply(parts[i], { reply_markup: i === parts.length - 1 ? keyboard(!!(t && t.count), undoStack.has(userId)) : undefined });
+      }
+    } catch (e) {
+      console.error('agent error:', e);
+      const quota = /429|RESOURCE_EXHAUSTED/.test(e.message);
+      await ctx.reply(quota
+        ? '⏳ Исчерпан лимит бесплатного ИИ-сервиса. Подождите минуту и повторите.'
+        : `⚠️ Не получилось обработать: ${e.message.slice(0, 200)}`);
+    }
+  }));
+}
+
+bot.on('message:text', (ctx) => {
+  if (ctx.message.text.startsWith('/')) return;
+  return handleInput(ctx, { text: ctx.message.text });
+});
+
+bot.on(['message:voice', 'message:audio'], async (ctx) => {
+  const media = ctx.message.voice || ctx.message.audio;
+  try {
+    await ctx.replyWithChatAction('typing');
+    const text = await transcribe(await download(ctx, media.file_id));
+    if (!text) return ctx.reply('Не удалось разобрать речь. Попробуйте ещё раз, говоря ближе к микрофону.');
+    await ctx.reply(`🎤 «${text}»`);
+    return handleInput(ctx, { text });
+  } catch (e) {
+    console.error('voice error:', e);
+    return ctx.reply(`⚠️ Не получилось распознать голос: ${e.message.slice(0, 200)}`);
+  }
+});
+
+// Несколько фото одним альбомом объединяем в один запрос.
+const albums = new Map();
+async function handleImage(ctx, fileId, mimeType) {
+  let buf;
+  try { buf = await download(ctx, fileId); } catch (e) { return ctx.reply(`⚠️ ${e.message}`); }
+  const img = { mimeType, data: buf };
+  const caption = ctx.message.caption || '';
+  const gid = ctx.message.media_group_id;
+  if (!gid) return handleInput(ctx, { text: caption, images: [img] });
+  let a = albums.get(gid);
+  if (!a) {
+    a = { images: [], caption: '', timer: null };
+    albums.set(gid, a);
+  }
+  a.images.push(img);
+  a.caption = a.caption || caption;
+  clearTimeout(a.timer);
+  a.timer = setTimeout(() => {
+    albums.delete(gid);
+    handleInput(ctx, { text: a.caption, images: a.images });
+  }, 1500);
+}
+bot.on('message:photo', (ctx) => handleImage(ctx, ctx.message.photo.at(-1).file_id, 'image/jpeg'));
+bot.on('message:document', (ctx) => {
+  const d = ctx.message.document;
+  if (d.mime_type?.startsWith('image/')) return handleImage(ctx, d.file_id, d.mime_type);
+  return ctx.reply('Пришлите, пожалуйста, фото (картинкой), голосовое или текст.');
+});
+
+bot.catch((err) => console.error('bot error:', err.error || err));
+
+await bot.api.setMyCommands([
+  { command: 'smeta', description: 'Показать текущую смету' },
+  { command: 'pdf', description: 'Выгрузить PDF' },
+  { command: 'xlsx', description: 'Выгрузить Excel' },
+  { command: 'new', description: 'Новая смета' },
+  { command: 'list', description: 'Мои сметы' },
+  { command: 'undo', description: 'Отменить последнее изменение' },
+  { command: 'help', description: 'Что я умею' }
+]).catch((e) => console.warn('setMyCommands:', e.message));
+console.log(`Бот запущен. Разрешённых пользователей: ${allowed.size}`);
+bot.start();

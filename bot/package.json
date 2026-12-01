@@ -1,0 +1,19 @@
+{
+  "name": "smeta-bot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Telegram-бот: голос/текст/фото → смета электрика",
+  "scripts": {
+    "start": "node --env-file=.env src/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20.6"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "grammy": "^1.48.0",
+    "pdfkit": "^0.21.0"
+  }
+}
