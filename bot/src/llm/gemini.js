@@ -2,8 +2,11 @@
 const BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const MODEL = () => process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-const FALLBACK = () => process.env.GEMINI_FALLBACK_MODEL || 'gemini-2.5-flash-lite';
+const MODEL = () => process.env.GEMINI_MODEL || 'gemini-3.8-flash';
+const FALLBACK = () => process.env.GEMINI_FALLBACK_MODEL || '';
+
+// Модель, найденная автоматически, когда заданная вернула 404 («больше недоступна»).
+const found = { main: null, lite: null };
 
 async function call(model, body) {
   const key = process.env.GEMINI_API_KEY;
@@ -17,19 +20,61 @@ async function call(model, body) {
     });
     if (res.ok) return res.json();
     const text = await res.text();
-    lastErr = Object.assign(new Error(`Gemini ${res.status}: ${text.slice(0, 300)}`), { status: res.status });
+    lastErr = Object.assign(new Error(`Gemini ${res.status} (${model}): ${text.slice(0, 300)}`), { status: res.status });
     if (![429, 500, 503].includes(res.status)) throw lastErr;
     await sleep(1500 * (attempt + 1));
   }
   throw lastErr;
 }
 
-// При перегрузке/лимите основной модели пробуем запасную (она обычно легче и с отдельным лимитом).
+// Названия моделей Google меняет часто. Берём из списка самую новую стабильную flash (или flash-lite).
+export function pickNewest(models, lite) {
+  const bad = /(preview|exp|image|tts|live|audio|embed|thinking|vision|robotics|computer|native)/;
+  const cands = models
+    .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
+    .map((m) => m.name.replace(/^models\//, ''))
+    .map((name) => ({ name, m: name.match(/^gemini-(\d+(?:\.\d+)?)-flash(-lite)?(?:-(\d+))?$/) }))
+    .filter((x) => x.m && !bad.test(x.name) && !!x.m[2] === lite)
+    .map((x) => ({ name: x.name, ver: parseFloat(x.m[1]), rev: parseInt(x.m[3] || '0', 10) }))
+    .sort((a, b) => b.ver - a.ver || b.rev - a.rev);
+  return cands[0]?.name || null;
+}
+
+async function discover(lite) {
+  const slot = lite ? 'lite' : 'main';
+  if (found[slot]) return found[slot];
+  const res = await fetch(`${BASE}?pageSize=200`, { headers: { 'x-goog-api-key': process.env.GEMINI_API_KEY } });
+  if (!res.ok) return null;
+  const name = pickNewest((await res.json()).models || [], lite);
+  if (name) {
+    found[slot] = name;
+    console.warn(`Gemini: заданная модель недоступна, автоматически выбрана ${name}. Впишите её в GEMINI_MODEL в .env.`);
+  }
+  return name;
+}
+
+async function callWithDiscovery(model, body, lite) {
+  const cached = found[lite ? 'lite' : 'main'];
+  try {
+    return await call(cached || model, body);
+  } catch (e) {
+    if (e.status !== 404 || cached) throw e;
+    const alt = await discover(lite);
+    if (!alt || alt === model) throw e;
+    return call(alt, body);
+  }
+}
+
+// При перегрузке/лимите основной модели пробуем запасную (если задана или найдена как flash-lite).
 export async function generate(body) {
   try {
-    return await call(MODEL(), body);
+    return await callWithDiscovery(MODEL(), body, false);
   } catch (e) {
-    if ([429, 500, 503].includes(e.status) && FALLBACK() && FALLBACK() !== MODEL()) return call(FALLBACK(), body);
+    if (![429, 500, 503].includes(e.status)) throw e;
+    const fb = FALLBACK();
+    if (fb && fb !== MODEL()) return callWithDiscovery(fb, body, true);
+    const lite = await discover(true).catch(() => null);
+    if (lite) return call(lite, body);
     throw e;
   }
 }
