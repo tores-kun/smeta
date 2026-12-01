@@ -7,10 +7,11 @@ Wants=network-online.target
 Type=simple
 User=smeta
 WorkingDirectory=/opt/smeta/bot
-ExecStart=/usr/bin/node --env-file=/opt/smeta/bot/.env src/index.js
+ExecStart=/usr/bin/node --max-old-space-size=192 --env-file=/opt/smeta/bot/.env src/index.js
 Restart=always
 RestartSec=5
 # Минимальная изоляция
+MemoryMax=320M
 NoNewPrivileges=true
 ProtectSystem=full
 ReadWritePaths=/opt/smeta/bot/data
