@@ -21,7 +21,8 @@ async function call(model, body) {
     if (res.ok) return res.json();
     const text = await res.text();
     lastErr = Object.assign(new Error(`Gemini ${res.status} (${model}): ${text.slice(0, 300)}`), { status: res.status });
-    if (![429, 500, 503].includes(res.status)) throw lastErr;
+    // 429 (лимит) не повторяем на той же модели: минуты/сутки не пройдут за секунды — сразу пробуем запасную.
+    if (![500, 503].includes(res.status)) throw lastErr;
     await sleep(1500 * (attempt + 1));
   }
   throw lastErr;

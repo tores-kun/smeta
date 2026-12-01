@@ -34,3 +34,20 @@ test('generate: при 404 «модель недоступна» сам нахо
   assert.equal(urls.length, 1);
   assert.match(urls[0], /gemini-3\.8-flash:generateContent/);
 });
+
+test('generate: 429 на основной модели — без ожидания переходим на найденную flash-lite', async () => {
+  const urls = [];
+  globalThis.fetch = async (url) => {
+    urls.push(String(url));
+    if (/gemini-3\.8-flash:generateContent/.test(String(url)))
+      return { ok: false, status: 429, text: async () => 'RESOURCE_EXHAUSTED' };
+    if (String(url).includes('/models?pageSize'))
+      return { ok: true, json: async () => ({ models: [M('gemini-3.8-flash'), M('gemini-3.5-flash-lite'), M('gemini-3.1-flash-lite')] }) };
+    return { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: 'lite-ok' }] } }] }) };
+  };
+  const t0 = Date.now();
+  const r = await generate({ contents: [] });
+  assert.equal(r.candidates[0].content.parts[0].text, 'lite-ok');
+  assert.ok(urls.some((u) => u.includes('gemini-3.5-flash-lite:generateContent')));
+  assert.ok(Date.now() - t0 < 1000, 'не должно быть пауз на повторы при 429');
+});

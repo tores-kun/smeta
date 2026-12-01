@@ -220,7 +220,7 @@ async function handleInput(ctx, input) {
       console.error('agent error:', e);
       const quota = /429|RESOURCE_EXHAUSTED/.test(e.message);
       await ctx.reply(quota
-        ? '⏳ Исчерпан лимит бесплатного ИИ-сервиса. Подождите минуту и повторите.'
+        ? '⏳ Исчерпан лимит бесплатного ИИ-сервиса (минутный или дневной). Повторите через минуту; если не проходит — лимит сбросится позже.'
         : `⚠️ Не получилось обработать: ${e.message.slice(0, 200)}`);
     }
   }));
