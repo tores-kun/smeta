@@ -51,3 +51,24 @@ test('generate: 429 на основной модели — без ожидани
   assert.ok(urls.some((u) => u.includes('gemini-3.5-flash-lite:generateContent')));
   assert.ok(Date.now() - t0 < 1000, 'не должно быть пауз на повторы при 429');
 });
+
+test('generate: если основная модель — lite и она недоступна, замена ищется среди lite', async () => {
+  const prev = process.env.GEMINI_MODEL;
+  process.env.GEMINI_MODEL = 'gemini-2.5-flash-lite';
+  const urls = [];
+  globalThis.fetch = async (url) => {
+    urls.push(String(url));
+    if (String(url).includes('gemini-2.5-flash-lite:generateContent'))
+      return { ok: false, status: 404, text: async () => 'no longer available to new users' };
+    if (String(url).includes('/models?pageSize'))
+      return { ok: true, json: async () => ({ models: [M('gemini-2.5-flash-lite'), M('gemini-3.8-flash'), M('gemini-3.5-flash-lite')] }) };
+    return { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }) };
+  };
+  try {
+    await generate({ contents: [] });
+    assert.ok(urls.some((u) => /gemini-3\.5-flash-lite:generateContent/.test(u)));
+    assert.ok(!urls.some((u) => /gemini-3\.8-flash:generateContent/.test(u)));
+  } finally {
+    process.env.GEMINI_MODEL = prev;
+  }
+});

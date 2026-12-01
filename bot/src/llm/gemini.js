@@ -54,7 +54,9 @@ async function discover(lite) {
   return name;
 }
 
-async function callWithDiscovery(model, body, lite) {
+async function callWithDiscovery(model, body) {
+  // Замену ищем в том же «классе», что и заданная модель: lite → lite, иначе обычная flash.
+  const lite = /lite/i.test(model);
   const cached = found[lite ? 'lite' : 'main'];
   try {
     return await call(cached || model, body);
@@ -69,11 +71,11 @@ async function callWithDiscovery(model, body, lite) {
 // При перегрузке/лимите основной модели пробуем запасную (если задана или найдена как flash-lite).
 export async function generate(body) {
   try {
-    return await callWithDiscovery(MODEL(), body, false);
+    return await callWithDiscovery(MODEL(), body);
   } catch (e) {
     if (![429, 500, 503].includes(e.status)) throw e;
     const fb = FALLBACK();
-    if (fb && fb !== MODEL()) return callWithDiscovery(fb, body, true);
+    if (fb && fb !== MODEL()) return callWithDiscovery(fb, body);
     const lite = await discover(true).catch(() => null);
     if (lite) return call(lite, body);
     throw e;
