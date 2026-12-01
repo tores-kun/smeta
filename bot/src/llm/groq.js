@@ -8,7 +8,7 @@ export async function transcribeWithGroq(buf, hint) {
   form.append('temperature', '0');
   form.append('response_format', 'json');
   // Подсказка со словарём из прайса заметно снижает ошибки в профессиональных терминах.
-  form.append('prompt', hint.slice(0, 800));
+  form.append('prompt', hint.slice(0, 300));
   const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
     method: 'POST',
     headers: { authorization: `Bearer ${key}` },
