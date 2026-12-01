@@ -33,17 +33,20 @@ npm start
 ## Развёртывание на VPS (systemd)
 
 ```bash
-sudo useradd -r -s /usr/sbin/nologin smeta
-sudo git clone -b claude/telegram-estimate-bot-lvocpz https://github.com/tores-kun/smeta.git /opt/smeta
-sudo chown -R smeta:smeta /opt/smeta
-cd /opt/smeta/bot && sudo -u smeta npm ci --omit=dev
-sudo -u smeta cp .env.example .env && sudo -u smeta nano .env
-sudo cp deploy/smeta-bot.service /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl enable --now smeta-bot
-journalctl -u smeta-bot -f                        # логи
+# от root
+useradd -r -s /usr/sbin/nologin smeta
+git clone -b claude/telegram-estimate-bot-lvocpz https://github.com/tores-kun/smeta.git /opt/smeta
+cd /opt/smeta/bot
+npm ci --omit=dev
+mkdir -p data                       # папка должна существовать до старта сервиса
+cp .env.example .env && nano .env   # токен бота и ключи
+chown -R smeta:smeta /opt/smeta && chmod 600 .env
+cp deploy/smeta-bot.service /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now smeta-bot
+journalctl -u smeta-bot -f          # логи
 ```
 
-Обновление: `cd /opt/smeta && sudo -u smeta git pull && cd bot && npm ci --omit=dev && sudo systemctl restart smeta-bot`.
+Обновление (от root): `cd /opt/smeta && git pull && cd bot && npm ci --omit=dev && chown -R smeta:smeta /opt/smeta && systemctl restart smeta-bot`.
 Резервная копия: папка `data/` (прайсы и сметы пользователей).
 
 ## Тесты
