@@ -63,3 +63,35 @@ test('собственная позиция попадает в прайс и с
   E.addQty(u, est, r.code, 2);
   assert.equal(E.totals(u, est).total, 66);
 });
+
+test('расходники: 3 гильзы на розетку-шлейф, 1 на выключатель, 3 перемычки на связку', () => {
+  const [u, est] = fresh(110);
+  E.setPrice(u, '9.1', 0.5);
+  E.setPrice(u, '9.2', 2);
+  // 6 розеток: 2 крайние с одним кабелем (без гильз) → 4 со шлейфом; 3 выключателя; 2 связки в многопостовых
+  const r = E.addConsumables(u, est, { sockets_with_ferrules: 4, switches: 3, post_links: 2 });
+  assert.equal(r.ok, true);
+  assert.equal(est.quantities['9.1'], 15); // 4×3 + 3×1
+  assert.equal(est.quantities['9.2'], 6);  // 2×3
+  assert.equal(r.added_sum, 15 * 0.5 + 6 * 2);
+  assert.equal(r.price_missing, undefined);
+});
+
+test('расходники: нулевая цена помечается, чтобы бот спросил цену; своя норма учитывается', () => {
+  const [u, est] = fresh(111);
+  const r = E.addConsumables(u, est, { sockets_with_ferrules: 2, ferrules_per_socket: 2 });
+  assert.equal(est.quantities['9.1'], 4);
+  assert.deepEqual(r.price_missing.map((x) => x.code), ['9.1']);
+  assert.equal(E.addConsumables(u, est, {}).ok, false);
+});
+
+test('старый прайс пользователя получает раздел «Расходные материалы» автоматически', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { defaultPriceData } = await import('../src/catalog.js');
+  const old = defaultPriceData();
+  old.categories = old.categories.filter((c) => c.id !== '9');
+  fs.writeFileSync(path.join(process.env.DATA_DIR, 'users', '900.json'), JSON.stringify({ priceData: old, estimates: {}, activeId: null }));
+  const u = loadUser(900);
+  assert.ok(u.priceData.categories.some((c) => c.id === '9' && c.items.length === 2));
+});

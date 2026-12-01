@@ -62,3 +62,25 @@ test('агент: ошибка функции возвращается моде�
   assert.match(reply, /нет в прайсе/);
   assert.equal(seen[1].contents.at(-1).parts[0].functionResponse.response.result.ok, false);
 });
+
+test('агент: add_consumables вызывается с числами, а код считает гильзы', async () => {
+  const user = loadUser(210);
+  E.setPrice(user, '9.1', 0.4);
+  E.setPrice(user, '9.2', 1);
+  mockGemini([fc('add_consumables', { sockets_with_ferrules: 5, switches: 2, post_links: 1 }), say('Добавил расходники')]);
+  const { changed } = await runAgent(210, user, { text: 'розеток 6, крайняя одна; выключателей 2; одна двойная рамка' });
+  assert.equal(changed, true);
+  const est = E.activeEstimate(user);
+  assert.equal(est.quantities['9.1'], 17); // 5×3 + 2×1
+  assert.equal(est.quantities['9.2'], 3);
+});
+
+test('агент: в промпте есть правила про расходники и список прайса с разделом 9', async () => {
+  const user = loadUser(211);
+  const seen = mockGemini([say('Какая цена гильзы?')]);
+  await runAgent(211, user, { text: 'три розетки' });
+  const sys = seen[0].systemInstruction.parts[0].text;
+  assert.match(sys, /РАСХОДНИКИ/);
+  assert.match(sys, /9\.1 \| Гильза/);
+  assert.ok(seen[0].tools[0].functionDeclarations.some((t) => t.name === 'add_consumables'));
+});

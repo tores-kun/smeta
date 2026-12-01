@@ -124,6 +124,33 @@ export function applyCombo(user, est, { combo_id, selections = {}, inputs = {}, 
   return { ok: true, combo: combo.name, applied: lines, added_sum: round2(lines.reduce((a, l) => a + l.sum, 0)) };
 }
 
+// Расходники к розеткам и выключателям. Нормы по умолчанию — от электрика:
+// розетка (приходят два кабеля, шлейф) — 3 гильзы; крайняя на линии с одним кабелем — без гильз;
+// выключатель — 1 гильза; перемычки — 3 шт. на каждую пару соседних розеток в многопостовой рамке.
+export const CONSUMABLE_CODES = { ferrule: '9.1', jumper: '9.2' };
+export const CONSUMABLE_NORMS = { ferrulesPerSocket: 3, ferrulesPerSwitch: 1, jumpersPerLink: 3 };
+
+export function addConsumables(user, est, a = {}) {
+  const n = (v, d = 0) => (v === undefined || v === null || v === '' ? d : Math.max(0, Number(v) || 0));
+  const ferrules = round2(
+    n(a.sockets_with_ferrules) * n(a.ferrules_per_socket, CONSUMABLE_NORMS.ferrulesPerSocket) +
+    n(a.switches) * n(a.ferrules_per_switch, CONSUMABLE_NORMS.ferrulesPerSwitch)
+  );
+  const jumpers = round2(n(a.post_links) * n(a.jumpers_per_link, CONSUMABLE_NORMS.jumpersPerLink));
+  if (ferrules <= 0 && jumpers <= 0) return { ok: false, error: 'Расходников к добавлению нет (все количества нулевые)' };
+  const applied = [];
+  if (ferrules > 0) applied.push(addQty(user, est, CONSUMABLE_CODES.ferrule, ferrules));
+  if (jumpers > 0) applied.push(addQty(user, est, CONSUMABLE_CODES.jumper, jumpers));
+  if (applied.some((l) => !l.ok)) return { ok: false, error: 'В прайсе нет позиций расходников (9.1, 9.2)' };
+  const price_missing = applied.filter((l) => !l.price).map((l) => ({ code: l.code, name: l.name }));
+  return {
+    ok: true,
+    applied,
+    added_sum: round2(applied.reduce((s, l) => s + l.price * (l.code === CONSUMABLE_CODES.ferrule ? ferrules : jumpers), 0)),
+    ...(price_missing.length ? { price_missing, note: 'У этих позиций в прайсе цена 0 — спроси у пользователя цену за штуку и вызови set_item_price' } : {})
+  };
+}
+
 export function setAdjustment(est, label, percent) {
   est.adjustments = est.adjustments || [];
   const existing = est.adjustments.find((a) => a.label.toLowerCase() === label.toLowerCase());
