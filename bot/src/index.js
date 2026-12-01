@@ -1,6 +1,6 @@
 import { Bot, InlineKeyboard, InputFile } from 'grammy';
 import { loadUser, saveUser, serial } from './store.js';
-import { runAgent, resetHistory } from './agent.js';
+import { runAgent, resetHistory, noteHistory } from './agent.js';
 import { transcribe } from './llm/stt.js';
 import { buildPdf } from './export/pdf.js';
 import { buildXlsx } from './export/xlsx.js';
@@ -126,7 +126,7 @@ bot.command('new', (ctx) => serial(ctx.from.id, async () => {
   user.activeId = est.id;
   saveUser(ctx.from.id);
   undoStack.delete(ctx.from.id);
-  resetHistory(ctx.from.id);
+  resetHistory(user);
   await ctx.reply(`Создана «${est.name}». Диктуйте работы.`);
 }));
 
@@ -147,7 +147,7 @@ async function doUndo(ctx) {
   const user = loadUser(ctx.from.id);
   undo();
   undoStack.delete(ctx.from.id);
-  resetHistory(ctx.from.id); // чтобы ИИ не опирался на отменённое
+  noteHistory(user, 'Пользователь отменил последнее изменение сметы (кнопка «Отменить»); внесённое в предыдущем шаге больше не действует.');
   saveUser(ctx.from.id);
   const est = E.activeEstimate(user);
   await ctx.reply('↩️ Отменил последнее изменение.');
@@ -171,7 +171,7 @@ bot.on('callback_query:data', (ctx) => serial(ctx.from.id, async () => {
     user.activeId = n.id;
     saveUser(ctx.from.id);
     undoStack.delete(ctx.from.id);
-    resetHistory(ctx.from.id);
+    resetHistory(user);
     return ctx.reply('Создана новая смета. Диктуйте работы (можно сразу назвать клиента и адрес).');
   }
   if (data.startsWith('sw:')) {
@@ -180,7 +180,7 @@ bot.on('callback_query:data', (ctx) => serial(ctx.from.id, async () => {
     user.activeId = target.id;
     saveUser(ctx.from.id);
     undoStack.delete(ctx.from.id);
-    resetHistory(ctx.from.id);
+    resetHistory(user);
     return sendSummary(ctx, user, target, keyboard(true, false));
   }
 }));
@@ -208,7 +208,8 @@ async function handleInput(ctx, input) {
     const user = loadUser(userId);
     try {
       const { reply, changed, undo } = await runAgent(userId, user, input);
-      if (changed) { undoStack.set(userId, undo); saveUser(userId); }
+      if (changed) undoStack.set(userId, undo);
+      saveUser(userId); // история диалога меняется при каждом сообщении
       const est = E.activeEstimate(user);
       const t = est ? E.totals(user, est) : null;
       const footer = t && t.count ? `\n\n💰 Итого: ${E.fmt(t.total)} ${E.CURRENCY} · ${t.count} поз.` : '';
@@ -218,6 +219,7 @@ async function handleInput(ctx, input) {
       }
     } catch (e) {
       console.error('agent error:', e);
+      saveUser(userId); // сообщение сохранено как «необработанное» и учтётся в следующем ответе
       const quota = /429|RESOURCE_EXHAUSTED/.test(e.message);
       const gone = /Gemini 404/.test(e.message);
       await ctx.reply(gone

@@ -3,9 +3,9 @@ import { generate } from './llm/gemini.js';
 import { findItem } from './catalog.js';
 import * as E from './estimate.js';
 
-// Короткая память диалога (только текст реплик) — чтобы работали «а ещё добавь», «убери это».
-const histories = new Map();
-const HISTORY_LIMIT = 14;
+// Память диалога (реплики + краткий список выполненных действий) хранится в данных пользователя,
+// поэтому переживает перезапуск бота. Нужна, чтобы работали «а ещё добавь», «бетон, скрытая» в ответ на вопрос.
+const HISTORY_LIMIT = 40;
 
 const str = (description) => ({ type: 'string', description });
 const num = (description) => ({ type: 'number', description });
@@ -215,12 +215,20 @@ export async function runAgent(userId, user, { text = '', images = [] }) {
   const ctx = { createdEstimateId: null };
   let changed = false;
 
-  const hist = histories.get(userId) || [];
+  const hist = user.history || (user.history = []);
+  const pending = user.pending || [];
   const contents = hist.map((h) => ({ role: h.role, parts: [{ text: h.text }] }));
   const parts = [];
   for (const img of images) parts.push({ inlineData: { mimeType: img.mimeType, data: img.data.toString('base64') } });
-  parts.push({ text: text || (images.length ? 'Это фото рукописного списка работ. Прочитай и внеси в смету.' : '') });
+  const own = text || (images.length ? 'Это фото рукописного списка работ. Прочитай и внеси в смету.' : '');
+  // Сообщения, на которые бот не успел ответить из-за сбоя, не теряем.
+  const lead = pending.length
+    ? `(Ранее пользователь написал, но обработать не удалось из-за сбоя:\n${pending.map((t) => `— ${t}`).join('\n')}\nУчти это вместе с новым сообщением.)\n\n`
+    : '';
+  parts.push({ text: lead + own });
   contents.push({ role: 'user', parts });
+  // Если дальше что-то упадёт — сообщение останется в «зависших».
+  user.pending = [...pending, (images.length ? '[фото] ' : '') + own].slice(-5);
 
   let reply = '';
   const touched = [];
@@ -246,7 +254,7 @@ export async function runAgent(userId, user, { text = '', images = [] }) {
       let result;
       try { result = runTool(user, name, args, ctx); } catch (e) { result = { ok: false, error: String(e.message || e) }; }
       if (result.ok && !['switch_estimate'].includes(name)) changed = true;
-      touched.push({ name, result });
+      touched.push({ name, args, ok: !!result.ok });
       const est = E.activeEstimate(user);
       if (est && result && typeof result === 'object') result.estimate_total_now = E.totals(user, est).total;
       return { functionResponse: { name, response: { result } } };
@@ -257,9 +265,13 @@ export async function runAgent(userId, user, { text = '', images = [] }) {
   if (!reply) reply = changed ? 'Готово, внёс.' : 'Не понял, уточните, пожалуйста.';
   reply = clean(reply);
 
-  hist.push({ role: 'user', text: (images.length ? '[фото] ' : '') + text });
-  hist.push({ role: 'model', text: reply });
-  histories.set(userId, hist.slice(-HISTORY_LIMIT));
+  const actions = touched.length
+    ? '\n[служебно, выполнено: ' + touched.map((t) => `${t.name}(${JSON.stringify(t.args).slice(0, 140)})${t.ok ? '' : ' — ошибка'}`).join('; ') + ']'
+    : '';
+  hist.push({ role: 'user', text: (images.length ? '[фото] ' : '') + (lead + own) });
+  hist.push({ role: 'model', text: reply + actions });
+  user.history = hist.slice(-HISTORY_LIMIT);
+  user.pending = [];
 
   const undo = () => {
     if (ctx.createdEstimateId) delete user.estimates[ctx.createdEstimateId];
@@ -270,5 +282,12 @@ export async function runAgent(userId, user, { text = '', images = [] }) {
   return { reply, changed, undo };
 }
 
-export const resetHistory = (userId) => histories.delete(userId);
+export function resetHistory(user) {
+  user.history = [];
+  user.pending = [];
+}
+// Пометка в памяти (например, «пользователь отменил изменение»), чтобы ИИ не опирался на отменённое.
+export function noteHistory(user, text) {
+  user.history = [...(user.history || []), { role: 'user', text: `(служебно) ${text}` }, { role: 'model', text: 'Принято.' }].slice(-HISTORY_LIMIT);
+}
 export { stateText };

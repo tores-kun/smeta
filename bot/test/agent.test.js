@@ -84,3 +84,41 @@ test('агент: в промпте есть правила про расход�
   assert.match(sys, /9\.1 \| Гильза/);
   assert.ok(seen[0].tools[0].functionDeclarations.some((t) => t.name === 'add_consumables'));
 });
+
+test('память: следующее сообщение видит прошлый вопрос бота и выполненные действия', async () => {
+  const user = loadUser(220);
+  mockGemini([say('Какой материал стен и скрытая или открытая проводка?')]);
+  await runAgent(220, user, { text: 'шесть розеток на кухне' });
+  const seen = mockGemini([say('ok')]);
+  await runAgent(220, user, { text: 'Бетон, скрытая' });
+  const texts = seen[0].contents.map((c) => c.parts.map((p) => p.text || '').join(''));
+  assert.ok(texts.some((t) => t.includes('шесть розеток на кухне')));
+  assert.ok(texts.some((t) => t.includes('Какой материал стен')));
+  assert.equal(seen[0].contents.at(-1).parts[0].text, 'Бетон, скрытая');
+});
+
+test('память: сообщение, упавшее из-за сбоя, не теряется и учитывается в следующем ответе', async () => {
+  const user = loadUser(221);
+  globalThis.fetch = async () => ({ ok: false, status: 404, text: async () => 'model gone' });
+  await assert.rejects(runAgent(221, user, { text: 'розетки 5 штук' }));
+  assert.equal(user.pending.length, 1);
+  const seen = mockGemini([say('Уточните материал стен')]);
+  await runAgent(221, user, { text: 'бетон' });
+  const last = seen[0].contents.at(-1).parts[0].text;
+  assert.match(last, /розетки 5 штук/);
+  assert.match(last, /бетон/);
+  assert.deepEqual(user.pending, []);
+});
+
+test('память: история хранится в данных пользователя и переживает перезапуск', async () => {
+  const { saveUser } = await import('../src/store.js');
+  const user = loadUser(222);
+  mockGemini([fc('add_item', { code: '8.8', qty: 1 }), say('Внёс вытяжку')]);
+  await runAgent(222, user, { text: 'вытяжка в ванной' });
+  saveUser(222);
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const onDisk = JSON.parse(fs.readFileSync(path.join(process.env.DATA_DIR, 'users', '222.json'), 'utf8'));
+  assert.equal(onDisk.history.length, 2);
+  assert.match(onDisk.history[1].text, /add_item/); // помнит, какие действия выполнил
+});
