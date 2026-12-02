@@ -24,14 +24,12 @@ export function applySiteScan(user, mode) {
 
   const est = E.ensureActive(user);
   const before = E.snapshot(est);
-  const had = est.quantities['3.3'] || 0;
   E.addQty(user, est, '3.3', points);
   const cons = E.addConsumables(user, est,
     { sockets, sockets_loop: sockets, switches, multi_frames: done ? t.multi : [] }, { additive: true });
   user.siteScan.applied = mode;
 
   const lines = [`Внёс (${MODE_TEXT[mode]}):`, `— Монтаж розеток и выключателей (3.3): ${points} шт.`];
-  if (had > 0) lines.push(`⚠️ В этой смете уже было ${had} шт. по 3.3 — добавил поверх (всего ${E.activeEstimate(user).quantities['3.3']}). Если это дубль, нажмите «↩️ Отменить» и начните новую смету (/new).`);
   if (cons.ok) {
     lines.push('— Расходники по вашим нормам: ' + cons.applied.map((l) => `${l.name.split(' (')[0].toLowerCase()} ${l.from_norms}`).join(', '));
   }

@@ -69,12 +69,13 @@ test('нет разбора или нечего вносить — понятн�
   assert.equal(E.activeEstimate(u), null);
 });
 
-test('кнопка на непустой смете предупреждает, что добавлено поверх, и откатывается', () => {
+test('кнопка вносит поверх текущей сметы без лишних предупреждений; «Отменить» возвращает прежнее', () => {
   const u = prepared(306);
   const est = E.ensureActive(u);
   E.setQty(u, est, '3.3', 7);
   const r = applySiteScan(u, 'done');
-  assert.match(r.text, /уже было 7 шт\. по 3\.3 — добавил поверх \(всего 14\)/);
+  assert.equal(est.quantities['3.3'], 14);
+  assert.doesNotMatch(r.text, /⚠️|уже было/);
   r.undo();
   assert.equal(est.quantities['3.3'], 7);
 });
