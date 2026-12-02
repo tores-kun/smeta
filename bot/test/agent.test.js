@@ -120,5 +120,39 @@ test('память: история хранится в данных пользо
   const path = await import('node:path');
   const onDisk = JSON.parse(fs.readFileSync(path.join(process.env.DATA_DIR, 'users', '222.json'), 'utf8'));
   assert.equal(onDisk.history.length, 2);
-  assert.match(onDisk.history[1].text, /add_item/); // помнит, какие действия выполнил
+  assert.ok(onDisk.log.some((l) => l.startsWith('add_item'))); // действия — в журнале, а не в тексте реплик
+  assert.doesNotMatch(onDisk.history[1].text, /служебно/);
+});
+
+
+test('защита: «добавил» без вызова функции → модель получает замечание и реально вносит', async () => {
+  const user = loadUser(230);
+  E.setPrice(user, '9.1', 1);
+  const seen = mockGemini([
+    say('Добавил гильзы, цена 1 BYN.'),                       // выдумка: функций не вызвано
+    fc('add_consumables', { sockets_with_ferrules: 7 }),     // после замечания вызывает по-настоящему
+    say('Внёс 21 гильзу.')
+  ]);
+  const { reply, changed } = await runAgent(230, user, { text: 'по умолчанию' });
+  assert.equal(changed, true);
+  assert.equal(E.activeEstimate(user).quantities['9.1'], 21);
+  assert.match(seen[1].contents.at(-1).parts[0].text, /не вызвал ни одной функции/);
+  assert.match(reply, /21/);
+});
+
+test('служебные пометки модели вырезаются из ответа и из старой истории', async () => {
+  const user = loadUser(231);
+  user.history = [{ role: 'user', text: 'розетки' }, { role: 'model', text: 'Внёс.\n[служебно, выполнено: add_item({"code":"3.3"})]' }];
+  const seen = mockGemini([say('Готово.\n[служебно, выполнено: set_item_price({"code":"9.1","price":1})]')]);
+  const { reply } = await runAgent(231, user, { text: 'привет' });
+  assert.equal(reply, 'Готово.');
+  assert.ok(seen[0].contents.every((c) => !c.parts.some((p) => /служебно/.test(p.text || ''))));
+});
+
+test('честный ответ без заявлений о действиях не вызывает лишнего замечания', async () => {
+  const user = loadUser(232);
+  const seen = mockGemini([say('Уточните материал стен.')]);
+  const { reply } = await runAgent(232, user, { text: 'розетки' });
+  assert.equal(reply, 'Уточните материал стен.');
+  assert.equal(seen.length, 1);
 });

@@ -131,7 +131,8 @@ function systemPrompt(user, est) {
 8. Имя клиента, адрес, дату вноси через set_estimate_info, когда они названы. Новый клиент/объект («новая смета для…») → new_estimate.
 9. РАСХОДНИКИ (гильзы 9.1 и перемычки 9.2) — после того как внесены розетки и/или выключатели (комбо combo_socket, коды 3.3–3.5), ОБЯЗАТЕЛЬНО спроси про расходники, если ещё не спрашивал для этих точек. Предложи норму по умолчанию и уточни отклонения, в одном коротком сообщении: «Расходники: розетки — по 3 гильзы, выключатели — по 1, перемычки — по 3 на каждую пару соседних розеток в многопостовой рамке. Но у крайней розетки на линии приходит один кабель — гильз нет. Сколько у вас розеток-шлейфов (два кабеля), выключателей, многопостовых рамок?» (подставь числа точек, которые уже знаешь). Не выдумывай, где крайние розетки и многопостовые рамки — спрашивай. Если пользователь ответил «по умолчанию»/«да» без деталей, считай все розетки двухкабельными, перемычек нет. После ответа вызови add_consumables один раз.
 10. Если у позиции в прайсе цена 0 (так заведены гильзы и перемычки, пока цена не задана), спроси цену за штуку и сохрани через set_item_price — она запомнится в прайсе пользователя.
-11. Если пользователь пишет о чём-то, не связанном со сметой, коротко и вежливо верни разговор к смете.
+11. Говорить «внёс», «добавил», «установил цену», «убрал» можно ТОЛЬКО если в ЭТОМ ответе ты вызвал соответствующую функцию и она вернула ok. Иначе сначала вызови функцию. Никогда не пиши служебные пометки в квадратных скобках и не копируй журнал действий.
+12. Если пользователь пишет о чём-то, не связанном со сметой, коротко и вежливо верни разговор к смете.
 
 СТИЛЬ ОТВЕТА: по-русски, коротко, как коллега-прораб. Без markdown (никаких **, #, таблиц) — обычный текст и списки через «—». Сначала что внесено (кратко, с суммой по блоку из результата функции), потом вопросы, если они есть. Итог по всей смете не повторяй — бот покажет его сам.
 
@@ -142,7 +143,10 @@ ${combosText()}
 ${catalogText(user)}
 
 ТЕКУЩАЯ СМЕТА
-${stateText(user, est)}`;
+${stateText(user, est)}
+
+ЖУРНАЛ ПОСЛЕДНИХ ДЕЙСТВИЙ (его ведёт система; сам такие строки в ответах НЕ пиши)
+${(user.log || []).slice(-10).join('\n') || '(пока пусто)'}`;
 }
 
 function runTool(user, name, args, ctx) {
@@ -201,7 +205,12 @@ function runTool(user, name, args, ctx) {
   }
 }
 
-const clean = (s) => s.replace(/\*\*/g, '').replace(/`/g, '').replace(/^#+\s*/gm, '').trim();
+// Служебные пометки в ответе — всегда мусор (их может «сымитировать» модель): вырезаем.
+const stripService = (s) => s.replace(/\n?[ \t]*\[служебно[^\n]*/giu, '').trim();
+const clean = (s) => stripService(s).replace(/\*\*/g, '').replace(/`/g, '').replace(/^#+\s*/gm, '').trim();
+
+// Утверждение «внёс/добавил/…» в ответе без единого вызова функции = выдумка.
+const CLAIM = /(?<![а-яё])(добавил[аи]?|внёс|внес|внесла|установил[аи]?|убрал[аи]?|исправил[аи]?|обновил[аи]?|поставил[аи]?|пересчитал[аи]?)(?![а-яё])/iu;
 
 /**
  * @param {object} user  данные пользователя из store
@@ -217,7 +226,7 @@ export async function runAgent(userId, user, { text = '', images = [] }) {
 
   const hist = user.history || (user.history = []);
   const pending = user.pending || [];
-  const contents = hist.map((h) => ({ role: h.role, parts: [{ text: h.text }] }));
+  const contents = hist.map((h) => ({ role: h.role, parts: [{ text: stripService(h.text) }] }));
   const parts = [];
   for (const img of images) parts.push({ inlineData: { mimeType: img.mimeType, data: img.data.toString('base64') } });
   const own = text || (images.length ? 'Это фото рукописного списка работ. Прочитай и внеси в смету.' : '');
@@ -231,6 +240,7 @@ export async function runAgent(userId, user, { text = '', images = [] }) {
   user.pending = [...pending, (images.length ? '[фото] ' : '') + own].slice(-5);
 
   let reply = '';
+  let guarded = false;
   const touched = [];
   for (let step = 0; step < 8; step++) {
     const data = await generate({
@@ -243,6 +253,13 @@ export async function runAgent(userId, user, { text = '', images = [] }) {
     const modelParts = cand?.content?.parts || [];
     const calls = modelParts.filter((p) => p.functionCall);
     const said = modelParts.filter((p) => p.text && !p.thought).map((p) => p.text).join('').trim();
+    if (!calls.length && !guarded && touched.length === 0 && CLAIM.test(said)) {
+      // Модель заявила об изменении, не вызвав ни одной функции — возвращаем её на землю один раз.
+      guarded = true;
+      contents.push({ role: 'model', parts: modelParts.length ? modelParts : [{ text: said }] });
+      contents.push({ role: 'user', parts: [{ text: '(служебно) В этом ответе ты не вызвал ни одной функции, значит в смете НИЧЕГО не изменилось. Если нужно что-то внести — вызови функции сейчас. Если нет — перепиши ответ без утверждений, что ты что-то внёс.' }] });
+      continue;
+    }
     if (!calls.length) {
       reply = said || (data.promptFeedback?.blockReason ? 'Не смог обработать это сообщение. Попробуйте переформулировать.' : '');
       break;
@@ -255,6 +272,8 @@ export async function runAgent(userId, user, { text = '', images = [] }) {
       try { result = runTool(user, name, args, ctx); } catch (e) { result = { ok: false, error: String(e.message || e) }; }
       if (result.ok && !['switch_estimate'].includes(name)) changed = true;
       touched.push({ name, args, ok: !!result.ok });
+      (user.log || (user.log = [])).push(`${name}(${JSON.stringify(args).slice(0, 120)}) → ${result.ok ? 'ok' : 'ошибка'}`);
+      user.log = user.log.slice(-30);
       const est = E.activeEstimate(user);
       if (est && result && typeof result === 'object') result.estimate_total_now = E.totals(user, est).total;
       return { functionResponse: { name, response: { result } } };
@@ -265,11 +284,8 @@ export async function runAgent(userId, user, { text = '', images = [] }) {
   if (!reply) reply = changed ? 'Готово, внёс.' : 'Не понял, уточните, пожалуйста.';
   reply = clean(reply);
 
-  const actions = touched.length
-    ? '\n[служебно, выполнено: ' + touched.map((t) => `${t.name}(${JSON.stringify(t.args).slice(0, 140)})${t.ok ? '' : ' — ошибка'}`).join('; ') + ']'
-    : '';
   hist.push({ role: 'user', text: (images.length ? '[фото] ' : '') + (lead + own) });
-  hist.push({ role: 'model', text: reply + actions });
+  hist.push({ role: 'model', text: reply });
   user.history = hist.slice(-HISTORY_LIMIT);
   user.pending = [];
 
