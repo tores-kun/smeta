@@ -156,3 +156,37 @@ test('честный ответ без заявлений о действиях 
   assert.equal(reply, 'Уточните материал стен.');
   assert.equal(seen.length, 1);
 });
+
+
+test('обучение: set_norm и remember_rule сохраняются на диск и попадают в инструкцию следующего запроса', async () => {
+  const { saveUser } = await import('../src/store.js');
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const user = loadUser(240);
+  mockGemini([
+    fc('add_custom_item', { name: 'Саморез', unit: 'шт.', price: 0.2, category_id: '9' }),
+    say('Позицию завёл, запоминаю норму.')
+  ]);
+  await runAgent(240, user, { text: 'саморез по 20 копеек' });
+  const code = Object.values(user.priceData.categories.at(-1).items).find((i) => i.name === 'Саморез').code;
+  mockGemini([fc('set_norm', { code, per: 'point', qty: 3 }), fc('remember_rule', { text: 'Постоянным клиентам скидка 5%' }), say('Запомнил: на точку 3 самореза.')]);
+  await runAgent(240, user, { text: 'на каждую точку считай 3 самореза, и постоянным скидка 5%' });
+  saveUser(240);
+  const onDisk = JSON.parse(fs.readFileSync(path.join(process.env.DATA_DIR, 'users', '240.json'), 'utf8'));
+  assert.ok(onDisk.norms.some((n) => n.code === code && n.per === 'point' && n.qty === 3));
+  assert.deepEqual(onDisk.rules, ['Постоянным клиентам скидка 5%']);
+  // В следующем запросе (в том числе после перезапуска) норма и правило видны модели
+  const seen = mockGemini([say('ок')]);
+  await runAgent(240, user, { text: 'привет' });
+  const sys = seen[0].systemInstruction.parts[0].text;
+  assert.match(sys, /Саморез — 3 на каждую точку/);
+  assert.match(sys, /1\. Постоянным клиентам скидка 5%/);
+});
+
+test('обучение: forget_rule удаляет правило по номеру', async () => {
+  const user = loadUser(241);
+  user.rules = ['первое', 'второе'];
+  mockGemini([fc('forget_rule', { number: 1 }), say('Забыл.')]);
+  await runAgent(241, user, { text: 'забудь правило 1' });
+  assert.deepEqual(user.rules, ['второе']);
+});

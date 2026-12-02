@@ -79,7 +79,8 @@ test('расходники: 3 гильзы на розетку-шлейф, 1 н�
 
 test('расходники: нулевая цена помечается, чтобы бот спросил цену; своя норма учитывается', () => {
   const [u, est] = fresh(111);
-  const r = E.addConsumables(u, est, { sockets_with_ferrules: 2, ferrules_per_socket: 2 });
+  E.setNorm(u, { code: '9.1', per: 'socket_loop', qty: 2 }); // своя норма вместо 3
+  const r = E.addConsumables(u, est, { sockets_loop: 2 });
   assert.equal(est.quantities['9.1'], 4);
   assert.deepEqual(r.price_missing.map((x) => x.code), ['9.1']);
   assert.equal(E.addConsumables(u, est, {}).ok, false);
@@ -94,4 +95,26 @@ test('старый прайс пользователя получает разд
   fs.writeFileSync(path.join(process.env.DATA_DIR, 'users', '900.json'), JSON.stringify({ priceData: old, estimates: {}, activeId: null }));
   const u = loadUser(900);
   assert.ok(u.priceData.categories.some((c) => c.id === '9' && c.items.length === 2));
+});
+
+
+test('нормы: «на точку считай 3 самореза» — своя позиция + норма, считается кодом', () => {
+  const [u, est] = fresh(112);
+  const item = E.addCustomItem(u, { name: 'Саморез', unit: 'шт.', price: 0.2, category_id: '9' });
+  assert.equal(E.setNorm(u, { code: item.code, per: 'point', qty: 3 }).ok, true);
+  // 5 розеток (из них 3 шлейфа) и 2 выключателя: самореза 3 × (5 + 2) = 21; гильзы 3×3 + 2×1 = 11
+  const r = E.addConsumables(u, est, { sockets: 5, sockets_loop: 3, switches: 2 });
+  assert.equal(r.ok, true);
+  assert.equal(est.quantities[item.code], 21);
+  assert.equal(est.quantities['9.1'], 11);
+});
+
+test('нормы: изменение и удаление; неизвестная позиция и неверное «на что» отклоняются', () => {
+  const [u] = fresh(113);
+  assert.equal(E.setNorm(u, { code: '9.2', per: 'link', qty: 2 }).ok, true);
+  assert.equal(E.getNorms(u).find((n) => n.code === '9.2').qty, 2);
+  assert.equal(E.setNorm(u, { code: '9.2', per: 'link', qty: 0 }).removed, true);
+  assert.equal(E.getNorms(u).some((n) => n.code === '9.2'), false);
+  assert.equal(E.setNorm(u, { code: '99.9', per: 'point', qty: 1 }).ok, false);
+  assert.equal(E.setNorm(u, { code: '9.1', per: 'everything', qty: 1 }).ok, false);
 });

@@ -124,29 +124,83 @@ export function applyCombo(user, est, { combo_id, selections = {}, inputs = {}, 
   return { ok: true, combo: combo.name, applied: lines, added_sum: round2(lines.reduce((a, l) => a + l.sum, 0)) };
 }
 
-// Расходники к розеткам и выключателям. Нормы по умолчанию — от электрика:
-// розетка (приходят два кабеля, шлейф) — 3 гильзы; крайняя на линии с одним кабелем — без гильз;
-// выключатель — 1 гильза; перемычки — 3 шт. на каждую пару соседних розеток в многопостовой рамке.
-export const CONSUMABLE_CODES = { ferrule: '9.1', jumper: '9.2' };
-export const CONSUMABLE_NORMS = { ferrulesPerSocket: 3, ferrulesPerSwitch: 1, jumpersPerLink: 3 };
+// ---------- Нормы расхода (запоминаются у пользователя) ----------
+// Норма: «на единицу (per) расходуется qty штук позиции code». Считает код, ИИ только передаёт количества точек.
+// Нормы по умолчанию — от электрика: розетка-шлейф (два кабеля) — 3 гильзы; крайняя с одним кабелем — без гильз;
+// выключатель — 1 гильза; перемычки — 3 шт. на каждую связку соседних розеток в многопостовой рамке.
+export const PER_LABELS = {
+  socket: 'на каждую розетку',
+  socket_loop: 'на розетку-шлейф (приходят два кабеля)',
+  switch: 'на каждый выключатель',
+  link: 'на связку соседних розеток в многопостовой рамке',
+  point: 'на каждую точку (розетка или выключатель)'
+};
+export const DEFAULT_NORMS = [
+  { code: '9.1', per: 'socket_loop', qty: 3 },
+  { code: '9.1', per: 'switch', qty: 1 },
+  { code: '9.2', per: 'link', qty: 3 }
+];
 
+export function getNorms(user) {
+  if (!user.norms) user.norms = JSON.parse(JSON.stringify(DEFAULT_NORMS));
+  return user.norms;
+}
+
+// Добавить/изменить норму (одна на пару «позиция + на что»); qty = 0 удаляет.
+export function setNorm(user, { code, per, qty }) {
+  if (!PER_LABELS[per]) return { ok: false, error: `per должен быть одним из: ${Object.keys(PER_LABELS).join(', ')}` };
+  const found = findItem(user.priceData, code);
+  if (!found) return { ok: false, error: `Позиции ${code} нет в прайсе — сначала добавь её (add_custom_item)` };
+  const norms = getNorms(user);
+  const q = Math.max(0, Number(qty) || 0);
+  const i = norms.findIndex((n) => n.code === code && n.per === per);
+  if (q === 0) {
+    if (i >= 0) norms.splice(i, 1);
+    return { ok: true, removed: true, code, name: found.item.name, per: PER_LABELS[per] };
+  }
+  if (i >= 0) norms[i].qty = q; else norms.push({ code, per, qty: q });
+  return { ok: true, code, name: found.item.name, per: PER_LABELS[per], qty: q };
+}
+
+export function normsText(user) {
+  const norms = getNorms(user);
+  if (!norms.length) return '(норм нет)';
+  return norms.map((n) => {
+    const f = findItem(user.priceData, n.code);
+    return `${n.code} ${f ? f.item.name : '?'} — ${n.qty} ${PER_LABELS[n.per] || n.per}${f && !f.item.price ? ' [ЦЕНА НЕ ЗАДАНА]' : ''}`;
+  }).join('\n');
+}
+
+// Применить все сохранённые нормы к количествам точек.
 export function addConsumables(user, est, a = {}) {
-  const n = (v, d = 0) => (v === undefined || v === null || v === '' ? d : Math.max(0, Number(v) || 0));
-  const ferrules = round2(
-    n(a.sockets_with_ferrules) * n(a.ferrules_per_socket, CONSUMABLE_NORMS.ferrulesPerSocket) +
-    n(a.switches) * n(a.ferrules_per_switch, CONSUMABLE_NORMS.ferrulesPerSwitch)
-  );
-  const jumpers = round2(n(a.post_links) * n(a.jumpers_per_link, CONSUMABLE_NORMS.jumpersPerLink));
-  if (ferrules <= 0 && jumpers <= 0) return { ok: false, error: 'Расходников к добавлению нет (все количества нулевые)' };
+  const n = (v) => (v === undefined || v === null || v === '' ? 0 : Math.max(0, Number(v) || 0));
+  const loop = n(a.sockets_loop ?? a.sockets_with_ferrules);
+  const counts = {
+    socket: a.sockets === undefined ? loop : n(a.sockets),
+    socket_loop: loop,
+    switch: n(a.switches),
+    link: n(a.post_links)
+  };
+  counts.point = counts.socket + counts.switch;
+  const byCode = new Map();
+  for (const norm of getNorms(user)) {
+    const add = norm.qty * (counts[norm.per] || 0);
+    if (add > 0) byCode.set(norm.code, (byCode.get(norm.code) || 0) + add);
+  }
+  if (!byCode.size) return { ok: false, error: 'По сохранённым нормам расходников к добавлению нет (нулевые количества точек или нет норм)' };
   const applied = [];
-  if (ferrules > 0) applied.push(addQty(user, est, CONSUMABLE_CODES.ferrule, ferrules));
-  if (jumpers > 0) applied.push(addQty(user, est, CONSUMABLE_CODES.jumper, jumpers));
-  if (applied.some((l) => !l.ok)) return { ok: false, error: 'В прайсе нет позиций расходников (9.1, 9.2)' };
+  let added_sum = 0;
+  for (const [code, qty] of byCode) {
+    const r = addQty(user, est, code, round2(qty));
+    if (!r.ok) return r;
+    applied.push({ ...r, added: round2(qty) });
+    added_sum += round2(qty) * r.price;
+  }
   const price_missing = applied.filter((l) => !l.price).map((l) => ({ code: l.code, name: l.name }));
   return {
     ok: true,
     applied,
-    added_sum: round2(applied.reduce((s, l) => s + l.price * (l.code === CONSUMABLE_CODES.ferrule ? ferrules : jumpers), 0)),
+    added_sum: round2(added_sum),
     ...(price_missing.length ? { price_missing, note: 'У этих позиций в прайсе цена 0 — спроси у пользователя цену за штуку и вызови set_item_price' } : {})
   };
 }

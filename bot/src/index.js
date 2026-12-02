@@ -99,6 +99,7 @@ const HELP =
   '/pdf, /xlsx — выгрузить файл\n' +
   '/app — файл для приложения-PWA\n' +
   '/new — новая смета, /list — мои сметы\n' +
+  '/rules — мои нормы расхода и правила\n' +
   '/undo — отменить последнее изменение';
 
 bot.command(['start', 'help'], (ctx) => ctx.reply(HELP));
@@ -128,6 +129,16 @@ bot.command('new', (ctx) => serial(ctx.from.id, async () => {
   undoStack.delete(ctx.from.id);
   resetHistory(user);
   await ctx.reply(`Создана «${est.name}». Диктуйте работы.`);
+}));
+
+bot.command('rules', (ctx) => serial(ctx.from.id, async () => {
+  const user = loadUser(ctx.from.id);
+  const rules = (user.rules || []).map((r, i) => `${i + 1}. ${esc(r)}`).join('\n') || 'пока нет';
+  await ctx.reply(
+    `<b>Нормы расхода</b>\n${esc(E.normsText(user))}\n\n<b>Правила и привычки</b>\n${rules}\n\n` +
+    'Чтобы изменить, скажите боту: «на точку считай 3 самореза», «перемычек по 2», «забудь правило 1».',
+    { parse_mode: 'HTML' }
+  );
 }));
 
 async function listEstimates(ctx, user) {
@@ -287,6 +298,7 @@ await bot.api.setMyCommands([
   { command: 'xlsx', description: 'Выгрузить Excel' },
   { command: 'new', description: 'Новая смета' },
   { command: 'list', description: 'Мои сметы' },
+  { command: 'rules', description: 'Мои нормы и правила' },
   { command: 'undo', description: 'Отменить последнее изменение' },
   { command: 'help', description: 'Что я умею' }
 ]).catch((e) => console.warn('setMyCommands:', e.message));
