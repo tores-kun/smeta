@@ -5,6 +5,7 @@ import { transcribe } from './llm/stt.js';
 import { buildPdf } from './export/pdf.js';
 import { buildXlsx } from './export/xlsx.js';
 import * as E from './estimate.js';
+import { applySiteScan } from './site.js';
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
 if (!token) {
@@ -35,6 +36,10 @@ function keyboard(hasItems, canUndo) {
   if (canUndo) kb.text('↩️ Отменить', 'act:undo');
   kb.text('🆕 Новая', 'act:new').text('🗂 Мои сметы', 'act:list');
   return kb;
+}
+
+function siteKeyboard() {
+  return new InlineKeyboard().text('🔧 Нужно смонтировать', 'site:todo').text('✅ Уже сделано', 'site:done').row().text('🗂 Мои сметы', 'act:list');
 }
 
 function summaryHtml(user, est) {
@@ -171,6 +176,14 @@ bot.on('callback_query:data', (ctx) => serial(ctx.from.id, async () => {
   await ctx.answerCallbackQuery().catch(() => {});
   const user = loadUser(ctx.from.id);
   const est = E.activeEstimate(user);
+  if (data === 'site:todo' || data === 'site:done') {
+    const r = applySiteScan(user, data === 'site:done' ? 'done' : 'todo');
+    if (!r.ok) return ctx.reply(r.text);
+    undoStack.set(ctx.from.id, r.undo);
+    noteHistory(user, r.note);
+    saveUser(ctx.from.id);
+    return ctx.reply(r.text, { reply_markup: keyboard(true, true) });
+  }
   if (data === 'act:show') return est ? sendSummary(ctx, user, est, keyboard(true, undoStack.has(ctx.from.id))) : null;
   if (data === 'act:pdf') return est && sendFile(ctx, user, est, 'pdf');
   if (data === 'act:xlsx') return est && sendFile(ctx, user, est, 'xlsx');
@@ -218,15 +231,16 @@ async function handleInput(ctx, input) {
   return serial(userId, () => withTyping(ctx, async () => {
     const user = loadUser(userId);
     try {
-      const { reply, changed, undo } = await runAgent(userId, user, input);
+      const { reply, changed, undo, scanned } = await runAgent(userId, user, input);
       if (changed) undoStack.set(userId, undo);
       saveUser(userId); // история диалога меняется при каждом сообщении
       const est = E.activeEstimate(user);
       const t = est ? E.totals(user, est) : null;
-      const footer = t && t.count ? `\n\n💰 Итого: ${E.fmt(t.total)} ${E.CURRENCY} · ${t.count} поз.` : '';
+      const footer = !scanned && t && t.count ? `\n\n💰 Итого: ${E.fmt(t.total)} ${E.CURRENCY} · ${t.count} поз.` : '';
       const parts = chunks(reply + footer);
       for (let i = 0; i < parts.length; i++) {
-        await ctx.reply(parts[i], { reply_markup: i === parts.length - 1 ? keyboard(!!(t && t.count), undoStack.has(userId)) : undefined });
+        const kb = scanned ? siteKeyboard() : keyboard(!!(t && t.count), undoStack.has(userId));
+        await ctx.reply(parts[i], { reply_markup: i === parts.length - 1 ? kb : undefined });
       }
     } catch (e) {
       console.error('agent error:', e);

@@ -83,14 +83,10 @@ export function scanMessage(scan) {
     scan.empty_points.forEach((p, i) => lines.push(`${i + 1}) ${KIND[p.kind]}${where(p.where)}`));
   } else lines.push('Точек без механизма не вижу.');
   const hood = scan.openings.filter((o) => o.kind === 'hood_hole');
-  if (hood.length) lines.push('', `Круглое отверстие под вытяжку/вентиляцию: ${hood.map((o) => o.where || 'на стене').join('; ')}.`);
+  if (hood.length) lines.push('', `Круглое отверстие под вытяжку/вентиляцию: ${hood.map((o) => o.where || 'на стене').join('; ')} (в смету не добавлял — скажите «вытяжка», внесу).`);
   if (scan.unclear.length) lines.push('', `Неясно (не считал): ${scan.unclear.join('; ')}.`);
 
-  lines.push('', 'Уточните:', '— Это уже выполнено (для расчёта сделанного) или нужно смонтировать?');
-  if (scan.empty_points.length) lines.push(`— Что ставим в точки без механизма (1–${scan.empty_points.length}): розетка (одинарная или в рамку с соседней), выключатель, ТВ/интернет, свет или ничего?`);
-  if (hood.length) lines.push('— Вытяжку ставим? Какую: кухонная (8.4) или в ванной (8.8)?');
-  lines.push('— Сколько из розеток со шлейфом (приходят два кабеля)? У крайней на линии один кабель — гильз нет.');
-  lines.push('— Верно посчитал? Если ошибся, поправьте.');
+  lines.push('', 'Нажмите кнопку ниже, что вносим в смету. Остальное (шлейфы, что в пустых точках) считаю по умолчанию — поправите словами.');
   return lines.join('\n');
 }
 

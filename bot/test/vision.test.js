@@ -18,11 +18,10 @@ test('scanTotals: рамки и связки', () => {
   assert.deepEqual(t.multi, [3, 2]);
 });
 
-test('scanMessage: если точек без механизма нет — про них не спрашивает; шлейфы и «выполнено/смонтировать» спрашивает всегда', () => {
+test('scanMessage: без допроса — только что увидел и просьба нажать кнопку', () => {
   const m = scanMessage(normalizeScan({ frames: [{ sockets: 1, where: 'слева' }], switches: [{ keys: 1 }] }));
   assert.match(m, /Точек без механизма не вижу/);
-  assert.doesNotMatch(m, /Что ставим/);
   assert.match(m, /Выключателей: 1/);
-  assert.match(m, /уже выполнено .* или нужно смонтировать/);
-  assert.match(m, /со шлейфом/);
+  assert.match(m, /Нажмите кнопку/);
+  assert.doesNotMatch(m, /Уточните|Верно посчитал|\?/);   // ни одного вопроса
 });

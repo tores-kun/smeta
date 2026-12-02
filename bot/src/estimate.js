@@ -172,7 +172,7 @@ export function normsText(user) {
 }
 
 // Применить все сохранённые нормы к количествам точек.
-export function addConsumables(user, est, a = {}) {
+export function addConsumables(user, est, a = {}, { additive = false } = {}) {
   const n = (v) => (v === undefined || v === null || v === '' ? 0 : Math.max(0, Number(v) || 0));
   const loop = n(a.sockets_loop ?? a.sockets_with_ferrules);
   const counts = {
@@ -191,7 +191,7 @@ export function addConsumables(user, est, a = {}) {
   if (!byCode.size) return { ok: false, error: 'По сохранённым нормам расходников к добавлению нет (нулевые количества точек или нет норм)' };
   // Повторный вызов ПЕРЕСЧИТЫВАЕТ расходники, а не прибавляет: снимаем то, что это место добавило раньше,
   // и ставим новое (правки руками поверх сохраняются). Поэтому количества — итоги по всей смете.
-  const prev = est.consumablesApplied || {};
+  const prev = additive ? {} : (est.consumablesApplied || {});
   const codes = new Set([...Object.keys(prev), ...byCode.keys()]);
   const applied = [];
   let total = 0;
@@ -204,7 +204,10 @@ export function addConsumables(user, est, a = {}) {
       total += byCode.get(code) * r.price;
     }
   }
-  est.consumablesApplied = Object.fromEntries(byCode);
+  est.consumablesApplied = additive
+    ? Object.fromEntries([...new Set([...Object.keys(est.consumablesApplied || {}), ...byCode.keys()])]
+        .map((c) => [c, round2(((est.consumablesApplied || {})[c] || 0) + (byCode.get(c) || 0))]))
+    : Object.fromEntries(byCode);
   const price_missing = applied.filter((l) => !l.price).map((l) => ({ code: l.code, name: l.name }));
   return {
     ok: true,

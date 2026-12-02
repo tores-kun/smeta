@@ -1,0 +1,70 @@
+import './helpers.js';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { loadUser } from '../src/store.js';
+import * as E from '../src/estimate.js';
+import { normalizeScan } from '../src/vision.js';
+import { applySiteScan } from '../src/site.js';
+
+// Кухня с фото: 7 розеток в 6 рамках (одна двойная), 2 точки без механизма.
+const kitchen = () => normalizeScan({
+  frames: [1, 1, 1, 1, 1, 2].map((n) => ({ sockets: n })),
+  empty_points: [{ kind: 'empty_box' }, { kind: 'box_with_cable' }],
+  openings: [{ kind: 'hood_hole' }]
+});
+const prepared = (id) => {
+  const u = loadUser(id);
+  E.setPrice(u, '9.1', 1); E.setPrice(u, '9.2', 1);
+  u.siteScan = { at: '2026-12-02', scan: kitchen() };
+  return u;
+};
+
+test('кнопка «Уже сделано»: 7 розеток, 21 гильза, 3 перемычки — без единого вопроса', () => {
+  const u = prepared(301);
+  const r = applySiteScan(u, 'done');
+  assert.equal(r.ok, true);
+  const est = E.activeEstimate(u);
+  assert.equal(est.quantities['3.3'], 7);
+  assert.equal(est.quantities['9.1'], 21);
+  assert.equal(est.quantities['9.2'], 3);
+  assert.match(r.text, /Допущения: все розетки считал шлейфами/);
+});
+
+test('кнопка «Нужно смонтировать»: только точки без механизма (как розетки), перемычек нет', () => {
+  const u = prepared(302);
+  const r = applySiteScan(u, 'todo');
+  assert.equal(r.ok, true);
+  const est = E.activeEstimate(u);
+  assert.equal(est.quantities['3.3'], 2);
+  assert.equal(est.quantities['9.1'], 6);
+  assert.equal(est.quantities['9.2'], undefined);
+});
+
+test('повторное нажатие не удваивает, «Отменить» всё возвращает', () => {
+  const u = prepared(303);
+  const first = applySiteScan(u, 'done');
+  assert.equal(applySiteScan(u, 'done').ok, false);
+  assert.equal(applySiteScan(u, 'todo').ok, false);
+  assert.equal(E.activeEstimate(u).quantities['3.3'], 7);
+  first.undo();
+  assert.equal(E.activeEstimate(u).quantities['3.3'], undefined);
+  assert.deepEqual(E.activeEstimate(u).consumablesApplied, {});
+});
+
+test('расходники от фото добавляются поверх уже внесённых, а не затирают их', () => {
+  const u = prepared(304);
+  const est = E.ensureActive(u);
+  E.setQty(u, est, '3.3', 3);
+  E.addConsumables(u, est, { sockets_loop: 3 });       // 9 гильз из текста
+  applySiteScan(u, 'todo');                            // +2 точки → +6 гильз
+  assert.equal(est.quantities['9.1'], 15);
+  assert.equal(est.quantities['3.3'], 5);
+});
+
+test('нет разбора или нечего вносить — понятное сообщение, смета не меняется', () => {
+  const u = loadUser(305);
+  assert.equal(applySiteScan(u, 'done').ok, false);
+  u.siteScan = { at: 'x', scan: normalizeScan({}) };
+  assert.equal(applySiteScan(u, 'todo').ok, false);
+  assert.equal(E.activeEstimate(u), null);
+});

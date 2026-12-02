@@ -242,3 +242,13 @@ test('фото объекта: без картинки в сообщении и�
   assert.equal(reply, 'Пришлите фото объекта.');
   assert.equal(seen[1].contents.at(-1).parts[0].functionResponse.response.result.ok, false);
 });
+
+test('простота: в инструкции — максимум один вопрос и расходники без допроса', async () => {
+  const user = loadUser(260);
+  const seen = mockGemini([say('ок')]);
+  await runAgent(260, user, { text: 'привет' });
+  const sys = seen[0].systemInstruction.parts[0].text;
+  assert.match(sys, /НЕ БОЛЬШЕ ОДНОГО короткого вопроса/);
+  assert.match(sys, /НЕ задавай вопросов про расходники/);
+  assert.doesNotMatch(sys, /как назвать смету/);
+});
