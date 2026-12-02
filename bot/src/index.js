@@ -217,7 +217,17 @@ bot.on('callback_query:data', (ctx) => serial(ctx.from.id, async () => {
     saveUser(ctx.from.id);
     return ctx.reply(r.text, { reply_markup: keyboard(true, true) });
   }
-  if (data === 'act:show') return est ? sendSummary(ctx, user, est, keyboard(true, undoStack.has(ctx.from.id))) : null;
+  if (data === 'act:show') {
+    if (!est) return null;
+    const kb = keyboard(true, undoStack.has(ctx.from.id));
+    const parts = chunks(summaryHtml(user, est));
+    if (parts.length === 1) {
+      try { return await ctx.editMessageText(parts[0], { parse_mode: 'HTML', reply_markup: kb }); } catch (e) {
+        if (/not modified/.test(e.message)) return; // смета уже на экране — повторное нажатие ничего не меняет
+      }
+    }
+    return sendSummary(ctx, user, est, kb);
+  }
   if (data === 'act:pdf') return est && sendFile(ctx, user, est, 'pdf');
   if (data === 'act:xlsx') return est && sendFile(ctx, user, est, 'xlsx');
   if (data === 'act:undo') return doUndo(ctx);
@@ -287,7 +297,8 @@ async function handleInput(ctx, input) {
     const user = loadUser(userId);
     const hasPhoto = !!input.images?.length;
     // Фото разбирается долго — статус показываем сразу, для текста — если ждём дольше 5 секунд.
-    const status = startStatus(ioOf(ctx), hasPhoto ? '📷 Разбираю фото' : '⏳ Думаю', { delayMs: hasPhoto ? 0 : 5000 });
+    const label = hasPhoto ? '📷 Разбираю фото' : input.heard ? `🎤 «${input.heard.slice(0, 300)}»\n⏳ Думаю` : '⏳ Думаю';
+    const status = startStatus(ioOf(ctx), label, { delayMs: hasPhoto ? 0 : 5000 });
     try {
       const { reply, changed, undo, scanned } = await runAgent(userId, user, input);
       if (changed) undoStack.set(userId, undo);
@@ -295,7 +306,7 @@ async function handleInput(ctx, input) {
       const est = E.activeEstimate(user);
       const t = est ? E.totals(user, est) : null;
       const footer = !scanned && t && t.count ? `\n\n💰 Итого: ${E.fmt(t.total)} ${E.CURRENCY} · ${t.count} поз.` : '';
-      const parts = chunks(reply + footer);
+      const parts = chunks((input.heard ? `🎤 «${input.heard}»\n\n` : '') + reply + footer);
       const kb = scanned === 'dup' ? dupKeyboard() : scanned ? siteKeyboard() : keyboard(!!(t && t.count), undoStack.has(userId));
       // Первая часть заменяет статус; остальные — новыми сообщениями, кнопки — под последней.
       await status.finish(parts[0], parts.length === 1 ? { reply_markup: kb } : undefined);
@@ -332,8 +343,7 @@ bot.on(['message:voice', 'message:audio'], async (ctx) => {
     await ctx.replyWithChatAction('typing');
     const text = await transcribe(await download(ctx, media.file_id));
     if (!text) return ctx.reply('Не удалось разобрать речь. Попробуйте ещё раз, говоря ближе к микрофону.');
-    await ctx.reply(`🎤 «${text}»`);
-    return handleInput(ctx, { text });
+    return handleInput(ctx, { text, heard: text });
   } catch (e) {
     console.error('voice error:', e);
     return ctx.reply(`⚠️ Не получилось распознать голос: ${e.message.slice(0, 200)}`);
