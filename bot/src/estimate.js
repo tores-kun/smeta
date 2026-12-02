@@ -179,7 +179,8 @@ export function addConsumables(user, est, a = {}) {
     socket: a.sockets === undefined ? loop : n(a.sockets),
     socket_loop: loop,
     switch: n(a.switches),
-    link: n(a.post_links)
+    // Связки считаем по рамкам: в рамке из N розеток N−1 связка (двойная — 1, тройная — 2 и т.д.)
+    link: n(a.post_links) + (Array.isArray(a.multi_frames) ? a.multi_frames : []).reduce((sum, x) => sum + Math.max(0, Math.round(Number(x) || 0) - 1), 0)
   };
   counts.point = counts.socket + counts.switch;
   const byCode = new Map();

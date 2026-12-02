@@ -148,3 +148,13 @@ test('отображение: у собственных позиций нет «
   assert.equal(E.shownCode('3.3'), '3.3');
   assert.equal(E.shownCode('c-mx5qd0ikp7dsl'), '');
 });
+
+test('рамки: двойная = 1 связка, тройная = 2; одинарные не дают перемычек', () => {
+  const [u, est] = fresh(116);
+  // как на фото: 7 розеток в 6 рамках — пять одинарных и одна двойная
+  const r = E.addConsumables(u, est, { sockets: 7, sockets_loop: 7, multi_frames: [2] });
+  assert.equal(est.quantities['9.2'], 3);             // 1 связка × 3
+  const r2 = E.addConsumables(u, est, { sockets: 10, sockets_loop: 10, multi_frames: [2, 3, 1] });
+  assert.equal(est.quantities['9.2'], 9);             // (1 + 2 + 0) × 3
+  assert.equal(r2.ok, true);
+});

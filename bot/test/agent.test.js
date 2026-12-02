@@ -190,3 +190,17 @@ test('обучение: forget_rule удаляет правило по номе�
   await runAgent(241, user, { text: 'забудь правило 1' });
   assert.deepEqual(user.rules, ['второе']);
 });
+
+test('фото стены: рамки передаются через multi_frames, связки считает код', async () => {
+  const user = loadUser(250);
+  E.setPrice(user, '9.1', 1); E.setPrice(user, '9.2', 1);
+  mockGemini([fc('add_consumables', { sockets: 7, sockets_loop: 5, multi_frames: [2] }), say('Расходники посчитал.')]);
+  await runAgent(250, user, { text: 'розетки 7, одна двойная; шлейфов 5' });
+  const est = E.activeEstimate(user);
+  assert.equal(est.quantities['9.1'], 15);
+  assert.equal(est.quantities['9.2'], 3);
+  const seen = mockGemini([say('ок')]);
+  await runAgent(250, user, { text: 'привет' });
+  assert.match(seen[0].systemInstruction.parts[0].text, /двойная рамка = 1 связка/i);
+  assert.ok(seen[0].tools[0].functionDeclarations.find((t) => t.name === 'add_consumables').parameters.properties.multi_frames);
+});
