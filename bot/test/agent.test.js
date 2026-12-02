@@ -201,17 +201,44 @@ test('фото стены: рамки передаются через multi_fram
   assert.equal(est.quantities['9.2'], 3);
   const seen = mockGemini([say('ок')]);
   await runAgent(250, user, { text: 'привет' });
-  assert.match(seen[0].systemInstruction.parts[0].text, /двойная рамка = 1 связка/i);
+  assert.match(seen[0].systemInstruction.parts[0].text, /multi_frames/);
   assert.ok(seen[0].tools[0].functionDeclarations.find((t) => t.name === 'add_consumables').parameters.properties.multi_frames);
 });
 
-test('фото стены: правила про точки без механизма (пустая коробка и подрозетник с торчащим проводом)', async () => {
+test('фото объекта: разбор отдельным шагом, ответ формирует код (вопросы только по точкам без механизма)', async () => {
   const user = loadUser(251);
-  const seen = mockGemini([say('ок')]);
-  await runAgent(251, user, { text: 'привет' });
-  const sys = seen[0].systemInstruction.parts[0].text;
-  assert.match(sys, /ТОЧКИ БЕЗ МЕХАНИЗМА/);
-  assert.match(sys, /торчит провод/);
-  assert.match(sys, /ПО КАЖДОЙ точке без механизма СПРОСИ, что в неё ставим/);
-  assert.match(sys, /круглое отверстие под вытяжку/);
+  const scanJson = JSON.stringify({
+    frames: [{ sockets: 1, where: 'вверху слева' }, { sockets: 1, where: 'вверху по центру' }, { sockets: 1, where: 'вверху справа' },
+      { sockets: 1, where: 'справа под трубой' }, { sockets: 1, where: 'у пола по центру' }, { sockets: 2, where: 'на синей стене слева' }],
+    switches: [],
+    empty_points: [{ kind: 'empty_box', where: 'зелёная коробка в плитке справа внизу' }, { kind: 'box_with_cable', where: 'у пола слева от розетки' }],
+    openings: [{ kind: 'hood_hole', where: 'вверху по центру' }],
+    unclear: ['изогнутая металлическая полоска слева']
+  });
+  const seen = mockGemini([
+    fc('analyze_site_photo', {}),
+    { candidates: [{ content: { role: 'model', parts: [{ text: '```json\n' + scanJson + '\n```' }] } }] }
+  ]);
+  const { reply, changed } = await runAgent(251, user, { images: [{ mimeType: 'image/jpeg', data: Buffer.from('x') }] });
+  assert.equal(seen.length, 2, 'после разбора лишний вызов модели не нужен');
+  assert.equal(changed, false, 'по фото в смету ничего не вносится');
+  assert.match(reply, /Установлено розеток: 7 в 6 рамках \(одинарных 5, двойных 1\)/);
+  assert.match(reply, /1 связок для перемычек/);
+  assert.match(reply, /Точки без механизма \(2\):\n1\) пустая коробка — зелёная коробка в плитке/);
+  assert.match(reply, /2\) подрозетник с торчащим проводом — у пола слева от розетки/);
+  assert.match(reply, /Неясно \(не считал\): изогнутая металлическая полоска/);
+  assert.doesNotMatch(reply, /ставим механизм/, 'про установленные розетки не спрашиваем');
+  assert.equal(E.activeEstimate(user), null);
+  // разбор запоминается и виден модели на следующих шагах (ответы «1 — розетка…»)
+  const next = mockGemini([say('ок')]);
+  await runAgent(251, user, { text: '1 — розетка, 2 — выключатель' });
+  assert.match(next[0].systemInstruction.parts[0].text, /розеток 7 в 6 рамках \(многопостовые: 2\)/);
+});
+
+test('фото объекта: без картинки в сообщении инструмент честно отвечает ошибкой', async () => {
+  const user = loadUser(252);
+  const seen = mockGemini([fc('analyze_site_photo', {}), say('Пришлите фото объекта.')]);
+  const { reply } = await runAgent(252, user, { text: 'посмотри фото' });
+  assert.equal(reply, 'Пришлите фото объекта.');
+  assert.equal(seen[1].contents.at(-1).parts[0].functionResponse.response.result.ok, false);
 });
