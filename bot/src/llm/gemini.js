@@ -1,3 +1,5 @@
+import { KeyPool, parseKeys, classifyFailure } from '../keys.js';
+
 // Тонкий клиент Gemini REST (generateContent) без SDK: текст, картинки, аудио и вызов функций.
 const BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -8,9 +10,36 @@ const FALLBACK = () => process.env.GEMINI_FALLBACK_MODEL || '';
 // Модель, найденная автоматически, когда заданная вернула 404 («больше недоступна»).
 const found = { main: null, lite: null };
 
+// Ключей может быть несколько: GEMINI_API_KEYS="k1,k2,k3" (и/или GEMINI_API_KEY).
+const pool = new KeyPool(() => parseKeys(process.env.GEMINI_API_KEYS, process.env.GEMINI_API_KEY), { name: 'Gemini' });
+export const keyStatus = () => pool.status();
+export const resetKeys = () => pool.reset(); // для тестов
+const anyKey = () => pool.order('*')[0] || pool.keys()[0];
+
+// Вызов модели с перебором ключей: ключ исчерпал лимит/не принят — уходит на паузу, берём соседний.
 async function call(model, body) {
-  const key = process.env.GEMINI_API_KEY;
-  if (!key) throw new Error('Не задан GEMINI_API_KEY');
+  if (!pool.keys().length) throw new Error('Не задан GEMINI_API_KEY (или GEMINI_API_KEYS)');
+  const candidates = pool.order(model);
+  if (!candidates.length) {
+    throw Object.assign(new Error(`Gemini 429 (${model}): все ключи на паузе (лимит исчерпан), попробуйте позже`), { status: 429 });
+  }
+  let lastErr;
+  for (const key of candidates) {
+    try {
+      const out = await callWithKey(key, model, body);
+      pool.ok(key);
+      return out;
+    } catch (e) {
+      lastErr = e;
+      const f = classifyFailure(e.status, e.message);
+      if (!f) throw e;                // не про ключ (404, 504, 400…) — переключаться бессмысленно
+      pool.fail(key, model, f);       // ключ на паузу, пробуем следующий
+    }
+  }
+  throw lastErr;
+}
+
+async function callWithKey(key, model, body) {
   let lastErr;
   for (let attempt = 0; attempt < 3; attempt++) {
     const ms = Number(process.env.GEMINI_TIMEOUT_MS) || 60000;
@@ -58,7 +87,7 @@ export function pickNewest(models, lite) {
 async function discover(lite) {
   const slot = lite ? 'lite' : 'main';
   if (found[slot]) return found[slot];
-  const res = await fetch(`${BASE}?pageSize=200`, { headers: { 'x-goog-api-key': process.env.GEMINI_API_KEY }, signal: AbortSignal.timeout(15000) });
+  const res = await fetch(`${BASE}?pageSize=200`, { headers: { 'x-goog-api-key': anyKey() }, signal: AbortSignal.timeout(15000) });
   if (!res.ok) return null;
   const name = pickNewest((await res.json()).models || [], lite);
   if (name) {

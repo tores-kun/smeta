@@ -1,4 +1,4 @@
-import { transcribeWithGroq } from './groq.js';
+import { transcribeWithGroq, hasGroqKeys } from './groq.js';
 import { transcribeWithGemini } from './gemini.js';
 
 // Подсказка Whisper'у: слова, которые он иначе исказит. У Groq лимит на prompt — 224 токена,
@@ -8,7 +8,7 @@ export const STT_HINT =
   'гофра, короб, тёплый пол, г/силикат, пеноблок, кирпич, бетон, метров, штук.';
 
 export async function transcribe(buf) {
-  if (process.env.GROQ_API_KEY) {
+  if (hasGroqKeys()) {
     try {
       return await transcribeWithGroq(buf, STT_HINT);
     } catch (e) {

@@ -8,6 +8,8 @@ import * as E from './estimate.js';
 import { applySiteScan } from './site.js';
 import { scanMessage } from './vision.js';
 import { startStatus } from './status.js';
+import { keyStatus } from './llm/gemini.js';
+import { groqKeyStatus } from './llm/groq.js';
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
 if (!token) {
@@ -141,6 +143,13 @@ bot.command('new', (ctx) => serial(ctx.from.id, async () => {
   resetHistory(user);
   await ctx.reply(`Создана «${est.name}». Диктуйте работы.`);
 }));
+
+bot.command('keys', async (ctx) => {
+  const fmtKeys = (name, list) => list.length
+    ? `${name}:\n` + list.map((k, i) => `${i + 1}. ${k.key}${k.current ? ' ← работает' : ''}${k.pauses.length ? ` — пауза: ${k.pauses.map((p) => `${p.slot} ещё ${p.minutes} мин${p.kind === 'invalid' ? ' (не принят)' : ''}`).join(', ')}` : ''}`).join('\n')
+    : `${name}: ключей нет`;
+  await ctx.reply(`${fmtKeys('Gemini', keyStatus())}\n\n${fmtKeys('Groq (голос)', groqKeyStatus())}`);
+});
 
 bot.command('rules', (ctx) => serial(ctx.from.id, async () => {
   const user = loadUser(ctx.from.id);
@@ -337,6 +346,7 @@ await bot.api.setMyCommands([
   { command: 'new', description: 'Новая смета' },
   { command: 'list', description: 'Мои сметы' },
   { command: 'rules', description: 'Мои нормы и правила' },
+  { command: 'keys', description: 'Состояние API-ключей' },
   { command: 'undo', description: 'Отменить последнее изменение' },
   { command: 'help', description: 'Что я умею' }
 ]).catch((e) => console.warn('setMyCommands:', e.message));

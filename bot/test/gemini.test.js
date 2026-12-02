@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 
 process.env.GEMINI_API_KEY = 'test';
 process.env.GEMINI_MODEL = 'gemini-2.5-flash';
-const { generate, pickNewest } = await import('../src/llm/gemini.js');
+const { generate, pickNewest, resetKeys, keyStatus } = await import('../src/llm/gemini.js');
+test.beforeEach(() => resetKeys());
 
 const M = (name) => ({ name: `models/${name}`, supportedGenerationMethods: ['generateContent'] });
 
@@ -114,4 +115,86 @@ test('таймаут: зависший запрос обрывается и бе
     process.env.GEMINI_MODEL = prevM;
     if (prevM === undefined) delete process.env.GEMINI_MODEL;
   }
+});
+
+// ---------- несколько ключей ----------
+const okBody = (text = 'ok') => ({ ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text }] } }] }) });
+const quota = { ok: false, status: 429, text: async () => 'RESOURCE_EXHAUSTED' };
+
+async function withKeys(keys, fn) {
+  const prev = { k: process.env.GEMINI_API_KEYS, s: process.env.GEMINI_API_KEY, m: process.env.GEMINI_MODEL };
+  process.env.GEMINI_API_KEYS = keys;
+  process.env.GEMINI_API_KEY = '';
+  process.env.GEMINI_MODEL = 'gemini-3.8-flash';
+  try { await fn(); } finally {
+    for (const [name, v] of [['GEMINI_API_KEYS', prev.k], ['GEMINI_API_KEY', prev.s], ['GEMINI_MODEL', prev.m]]) {
+      if (v === undefined) delete process.env[name]; else process.env[name] = v;
+    }
+  }
+}
+
+test('несколько ключей: первый исчерпан (429) — запрос уходит на второй и это запоминается', async () => {
+  await withKeys('key-A, key-B', async () => {
+    const used = [];
+    globalThis.fetch = async (url, opts) => {
+      const k = opts.headers['x-goog-api-key'];
+      used.push(k);
+      return k === 'key-A' ? quota : okBody('от B');
+    };
+    const r = await generate({ contents: [] });
+    assert.equal(r.candidates[0].content.parts[0].text, 'от B');
+    assert.deepEqual(used, ['key-A', 'key-B']);
+    // следующий запрос сразу идёт на B, к A не возвращаемся, пока тот на паузе
+    used.length = 0;
+    await generate({ contents: [] });
+    assert.deepEqual(used, ['key-B']);
+    const st = keyStatus();
+    assert.equal(st[0].pauses[0].slot, 'gemini-3.8-flash');
+    assert.equal(st[1].current, true);
+  });
+});
+
+test('несколько ключей: неверный ключ (401) пропускается, остальные работают', async () => {
+  await withKeys('bad-key, good-key', async () => {
+    const used = [];
+    globalThis.fetch = async (url, opts) => {
+      const k = opts.headers['x-goog-api-key'];
+      used.push(k);
+      return k === 'bad-key' ? { ok: false, status: 400, text: async () => 'API key not valid. Please pass a valid API key.' } : okBody();
+    };
+    await generate({ contents: [] });
+    assert.deepEqual(used, ['bad-key', 'good-key']);
+  });
+});
+
+test('несколько ключей: все исчерпаны на основной модели — работает запасная flash-lite (лимиты по моделям раздельные)', async () => {
+  await withKeys('key-A, key-B', async () => {
+    const used = [];
+    globalThis.fetch = async (url, opts) => {
+      const u = String(url);
+      used.push(`${/lite/.test(u) ? 'lite' : /pageSize/.test(u) ? 'list' : 'main'}:${opts.headers['x-goog-api-key']}`);
+      if (/pageSize/.test(u)) return { ok: true, json: async () => ({ models: [M('gemini-3.8-flash'), M('gemini-3.5-flash-lite')] }) };
+      if (/lite:generateContent|lite-?\w*:generateContent/.test(u) || /flash-lite:generateContent/.test(u)) return okBody('lite');
+      return quota;
+    };
+    const r = await generate({ contents: [] });
+    assert.equal(r.candidates[0].content.parts[0].text, 'lite');
+    assert.ok(used.includes('main:key-A') && used.includes('main:key-B'), 'оба ключа пробовались на основной модели');
+    assert.ok(used.some((x) => x.startsWith('lite:')));
+  });
+});
+
+test('несколько ключей: все на паузе и запасной нет — понятная ошибка без лишних запросов', async () => {
+  await withKeys('only-key', async () => {
+    let calls = 0;
+    globalThis.fetch = async (url) => {
+      calls++;
+      if (/pageSize/.test(String(url))) return { ok: true, json: async () => ({ models: [] }) };
+      return quota;
+    };
+    await assert.rejects(generate({ contents: [] }), (e) => e.status === 429);
+    const before = calls;
+    await assert.rejects(generate({ contents: [] }), (e) => e.status === 429 && /все ключи на паузе|429/.test(e.message));
+    assert.ok(calls - before <= 1, 'ключ на паузе — к основной модели не обращаемся повторно');
+  });
 });
