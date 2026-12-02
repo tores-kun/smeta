@@ -68,3 +68,13 @@ test('нет разбора или нечего вносить — понятн�
   assert.equal(applySiteScan(u, 'todo').ok, false);
   assert.equal(E.activeEstimate(u), null);
 });
+
+test('кнопка на непустой смете предупреждает, что добавлено поверх, и откатывается', () => {
+  const u = prepared(306);
+  const est = E.ensureActive(u);
+  E.setQty(u, est, '3.3', 7);
+  const r = applySiteScan(u, 'done');
+  assert.match(r.text, /уже было 7 шт\. по 3\.3 — добавил поверх \(всего 14\)/);
+  r.undo();
+  assert.equal(est.quantities['3.3'], 7);
+});

@@ -54,28 +54,33 @@ async function discover(lite) {
   return name;
 }
 
+// Замена запоминается ПО ЗАПРОШЕННОЙ модели: «gemini-2.5-flash → gemini-3.8-flash» не должна подменять другие модели.
+const swapped = new Map();
+
 async function callWithDiscovery(model, body) {
   // Замену ищем в том же «классе», что и заданная модель: lite → lite, иначе обычная flash.
   const lite = /lite/i.test(model);
-  const cached = found[lite ? 'lite' : 'main'];
+  const cached = swapped.get(model);
   try {
     return await call(cached || model, body);
   } catch (e) {
     if (e.status !== 404 || cached) throw e;
     const alt = await discover(lite);
     if (!alt || alt === model) throw e;
+    swapped.set(model, alt);
     return call(alt, body);
   }
 }
 
 // При перегрузке/лимите основной модели пробуем запасную (если задана или найдена как flash-lite).
-export async function generate(body) {
+export async function generate(body, { model } = {}) {
+  const primary = model || MODEL();
   try {
-    return await callWithDiscovery(MODEL(), body);
+    return await callWithDiscovery(primary, body);
   } catch (e) {
     if (![429, 500, 503].includes(e.status)) throw e;
     const fb = FALLBACK();
-    if (fb && fb !== MODEL()) return callWithDiscovery(fb, body);
+    if (fb && fb !== primary) return callWithDiscovery(fb, body);
     const lite = await discover(true).catch(() => null);
     if (lite) return call(lite, body);
     throw e;

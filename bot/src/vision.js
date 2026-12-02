@@ -5,20 +5,23 @@ import { generate } from './llm/gemini.js';
 const PROMPT = `Ты разбираешь фото электромонтажа на объекте. Верни ТОЛЬКО JSON без пояснений и без markdown.
 
 Формат:
-{"frames":[{"sockets":1,"where":"..."}],
- "switches":[{"keys":1,"where":"..."}],
- "empty_points":[{"kind":"empty_box","where":"..."}],
- "openings":[{"kind":"hood_hole","where":"..."}],
+{"frames":[{"sockets":1,"where":"...","at":[y,x],"photo":1}],
+ "switches":[{"keys":1,"where":"...","at":[y,x],"photo":1}],
+ "empty_points":[{"kind":"empty_box","where":"...","at":[y,x],"photo":1}],
+ "openings":[{"kind":"hood_hole","where":"...","at":[y,x],"photo":1}],
  "unclear":["..."]}
+
+at — центр предмета на фото в координатах от 0 до 1000: y сверху вниз, x слева направо. photo — номер фото (1, 2, …). Для КАЖДОГО предмета координаты обязательны: по ним проверяют, что один и тот же предмет не посчитан дважды.
 
 Определения (строго):
 - УСТАНОВЛЕННАЯ розетка или выключатель — на стене виден лицевой механизм: накладка/рамка с гнёздами или клавишей. Только такие идут в frames и switches. Они НЕ «точки без механизма».
 - Рамка с несколькими розетками (двойная, тройная и т.д.) — ОДНА запись в frames, sockets = число розеток в рамке (двойная = 2).
 - Точка без механизма: лицевой накладки нет, но есть подрозетник или отверстие в стене. kind: "empty_box" — пустая монтажная коробка (в том числе цветная, в плитке или в стене); "box_with_cable" — подрозетник или отверстие, из которого торчит провод или кабель.
 - openings: крупные круглые отверстия под вытяжку или вентиляцию (kind "hood_hole"), прочие отверстия (kind "other").
-- Трубы, короба, плитка, мебель, инструмент, изогнутые металлические полоски без явного кабеля — НЕ точки. Если сомневаешься, что это, добавь в unclear, а не в empty_points.
+- Точка без механизма — ТОЛЬКО там, где есть отверстие или коробка (тёмное или цветное круглое углубление в стене/полу/плитке). Торчащая из стены полоска, проволока или кабель БЕЗ отверстия или коробки — НЕ точка: запиши в unclear.
+- Трубы, короба, плитка, мебель, инструмент — НЕ точки. Если сомневаешься, что это, добавь в unclear, а не в empty_points.
 - "where" — коротко, где на фото (например "вверху слева", "у пола, слева от розетки", "справа в плитке").
-- Каждый предмет считай ОДИН раз. Если фото несколько, не считай дважды одну и ту же стену.
+- Каждый предмет считай ОДИН раз и перед ответом пройдись по фото ещё раз и убедись, что нет двух записей про один предмет. Если фото несколько, не считай дважды одну и ту же стену.
 - Нечего перечислить — пустой список.`;
 
 function parseJson(text) {
@@ -30,15 +33,30 @@ function parseJson(text) {
 }
 
 const arr = (x) => (Array.isArray(x) ? x : []);
+const pt = (x) => {
+  const a = Array.isArray(x?.at) ? x.at.map(Number) : [];
+  return a.length === 2 && a.every(Number.isFinite) ? { at: a, photo: int(x?.photo) } : {};
+};
+
+// Одинаковые предметы на одном фото ближе порога — это один и тот же предмет, посчитанный дважды.
+const NEAR = 40; // в единицах 0–1000
+export function dedupe(list) {
+  const out = [];
+  for (const item of list) {
+    const dup = item.at && out.some((o) => o.at && o.photo === item.photo && Math.hypot(o.at[0] - item.at[0], o.at[1] - item.at[1]) < NEAR);
+    if (!dup) out.push(item);
+  }
+  return out;
+}
 const str = (x) => String(x ?? '').trim().slice(0, 120);
 const int = (x, min = 1) => Math.max(min, Math.round(Number(x) || min));
 
 export function normalizeScan(raw = {}) {
   return {
-    frames: arr(raw.frames).map((f) => ({ sockets: int(f?.sockets), where: str(f?.where) })),
-    switches: arr(raw.switches).map((s) => ({ keys: int(s?.keys), where: str(s?.where) })),
-    empty_points: arr(raw.empty_points).map((p) => ({ kind: p?.kind === 'box_with_cable' ? 'box_with_cable' : 'empty_box', where: str(p?.where) })),
-    openings: arr(raw.openings).map((o) => ({ kind: o?.kind === 'hood_hole' ? 'hood_hole' : 'other', where: str(o?.where) })),
+    frames: dedupe(arr(raw.frames).map((f) => ({ sockets: int(f?.sockets), where: str(f?.where), ...pt(f) }))),
+    switches: dedupe(arr(raw.switches).map((s) => ({ keys: int(s?.keys), where: str(s?.where), ...pt(s) }))),
+    empty_points: dedupe(arr(raw.empty_points).map((p) => ({ kind: p?.kind === 'box_with_cable' ? 'box_with_cable' : 'empty_box', where: str(p?.where), ...pt(p) }))),
+    openings: dedupe(arr(raw.openings).map((o) => ({ kind: o?.kind === 'hood_hole' ? 'hood_hole' : 'other', where: str(o?.where), ...pt(o) }))),
     unclear: arr(raw.unclear).map(str).filter(Boolean)
   };
 }
@@ -50,7 +68,7 @@ export async function scanSite(images, hint = '') {
     systemInstruction: { parts: [{ text: PROMPT }] },
     contents: [{ role: 'user', parts }],
     generationConfig: { temperature: 0, responseMimeType: 'application/json' }
-  });
+  }, { model: process.env.GEMINI_VISION_MODEL || undefined });
   const text = (data.candidates?.[0]?.content?.parts || []).filter((p) => p.text && !p.thought).map((p) => p.text).join('');
   return normalizeScan(parseJson(text));
 }

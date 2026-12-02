@@ -72,3 +72,13 @@ test('generate: если основная модель — lite и она нед
     process.env.GEMINI_MODEL = prev;
   }
 });
+
+test('generate: можно указать модель для конкретного вызова (разбор фото)', async () => {
+  const urls = [];
+  globalThis.fetch = async (url) => {
+    urls.push(String(url));
+    return { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }) };
+  };
+  await generate({ contents: [] }, { model: 'gemini-4-hydrogen' });
+  assert.match(urls[0], /gemini-4-hydrogen:generateContent/);
+});
