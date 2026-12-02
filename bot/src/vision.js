@@ -24,6 +24,21 @@ at — центр предмета на фото в координатах от 
 - Каждый предмет считай ОДИН раз и перед ответом пройдись по фото ещё раз и убедись, что нет двух записей про один предмет. Если фото несколько, не считай дважды одну и ту же стену.
 - Нечего перечислить — пустой список.`;
 
+// Второй проход — только точки без механизма, обход фото по зонам: мелкие предметы (например, цветная
+// коробка в плитке) на общем проходе пропускаются, а по зонам замечаются заметно чаще.
+const PROMPT_POINTS = `Ты ищешь на фото электромонтажа ТОЛЬКО точки без механизма. Верни ТОЛЬКО JSON без пояснений и без markdown.
+
+Точка без механизма — место, где должна стоять розетка/выключатель, но лицевой накладки нет, а есть подрозетник (монтажная коробка) или отверстие в стене, плитке или полу:
+- "empty_box" — пустая коробка, в том числе МАЛЕНЬКАЯ и ЦВЕТНАЯ (зелёная, оранжевая, синяя, серая круглая пластиковая коробка), особенно В ПЛИТКЕ и у пола;
+- "box_with_cable" — подрозетник или отверстие, из которого торчит провод или кабель.
+НЕ точки: уже установленные розетки и выключатели с накладкой или рамкой; крупное круглое отверстие под вытяжку; трубы, короба, плитка; торчащая полоска, проволока или кабель БЕЗ отверстия или коробки.
+
+Пройди по фото по зонам и в каждой зоне отдельно проверь, нет ли там такой точки: верх-лево, верх-центр, верх-право, середина-лево, середина-центр, середина-право, низ-лево, низ-центр, низ-право. Обрати отдельное внимание на мелкие цветные кружки в плитке.
+
+Формат:
+{"zones":[{"zone":"верх-лево","points":[{"kind":"empty_box","where":"...","at":[y,x],"photo":1}]}],"unclear":["..."]}
+at — центр предмета в координатах 0–1000 (y сверху вниз, x слева направо), photo — номер фото. Нет точек в зоне — пустой список. Один предмет записывай один раз.`;
+
 function parseJson(text) {
   const t = String(text || '').replace(/```(?:json)?/gi, '').trim();
   const a = t.indexOf('{');
@@ -61,16 +76,35 @@ export function normalizeScan(raw = {}) {
   };
 }
 
-export async function scanSite(images, hint = '') {
+async function runPass(prompt, images, hint) {
   const parts = images.map((img) => ({ inlineData: { mimeType: img.mimeType, data: img.data.toString('base64') } }));
   parts.push({ text: hint ? `Пояснение пользователя: ${hint}` : 'Разбери фото.' });
   const data = await generate({
-    systemInstruction: { parts: [{ text: PROMPT }] },
+    systemInstruction: { parts: [{ text: prompt }] },
     contents: [{ role: 'user', parts }],
     generationConfig: { temperature: 0, responseMimeType: 'application/json' }
   }, { model: process.env.GEMINI_VISION_MODEL || undefined });
   const text = (data.candidates?.[0]?.content?.parts || []).filter((p) => p.text && !p.thought).map((p) => p.text).join('');
-  return normalizeScan(parseJson(text));
+  return parseJson(text);
+}
+
+export async function scanSite(images, hint = '') {
+  const passes = Number(process.env.SCAN_PASSES) || 2;
+  // Проходы идут параллельно — общее время почти не растёт. Сбой второго не ломает разбор.
+  const [main, extra] = await Promise.allSettled([
+    runPass(PROMPT, images, hint),
+    passes >= 2 ? runPass(PROMPT_POINTS, images, hint) : Promise.resolve(null)
+  ]);
+  if (main.status === 'rejected') throw main.reason;
+  const raw = main.value;
+  if (extra.status === 'rejected') console.warn('Второй проход разбора фото не удался:', extra.reason?.message);
+  else if (extra.value) {
+    const pts = arr(extra.value.zones).flatMap((z) => arr(z?.points));
+    // Точки второго (узкого) прохода идут первыми; одинаковые места схлопываются при нормализации.
+    raw.empty_points = [...pts, ...arr(raw.empty_points)];
+    raw.unclear = [...arr(raw.unclear), ...arr(extra.value.unclear)];
+  }
+  return normalizeScan(raw);
 }
 
 const KIND = { empty_box: 'пустая коробка', box_with_cable: 'подрозетник с торчащим проводом' };

@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 process.env.GEMINI_API_KEY = 'test';
+process.env.SCAN_PASSES = '1'; // в этих тестах разбор фото — один вызов модели
 const { loadUser } = await import('../src/store.js');
 const { runAgent } = await import('../src/agent.js');
 const E = await import('../src/estimate.js');

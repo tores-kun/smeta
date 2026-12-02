@@ -40,3 +40,61 @@ test('дедупликация: один предмет, посчитанный 
   assert.equal(s.frames.length, 4);
   assert.equal(s.empty_points.length, 1);
 });
+
+// ---------- два прохода разбора фото ----------
+process.env.GEMINI_API_KEY = 'test';
+const { scanSite } = await import('../src/vision.js');
+
+const reply = (obj) => ({ ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify(obj) }] } }] }) });
+// Подставной Gemini различает проход по тексту системной инструкции.
+function mockPasses({ main, extra, extraFails = false }) {
+  const calls = [];
+  globalThis.fetch = async (url, opts) => {
+    const sys = JSON.parse(opts.body).systemInstruction.parts[0].text;
+    const isExtra = sys.includes('ТОЛЬКО точки без механизма');
+    calls.push(isExtra ? 'extra' : 'main');
+    if (isExtra) return extraFails ? { ok: false, status: 400, text: async () => 'bad' } : reply(extra);
+    return reply(main);
+  };
+  return calls;
+}
+const img = [{ mimeType: 'image/jpeg', data: Buffer.from('x') }];
+const mainScan = {
+  frames: [{ sockets: 1, at: [100, 100], photo: 1 }, { sockets: 2, at: [700, 100], photo: 1 }],
+  empty_points: [{ kind: 'box_with_cable', where: 'у пола', at: [920, 400], photo: 1 }]   // зелёную коробку основной проход пропустил
+};
+const extraScan = {
+  zones: [
+    { zone: 'середина-право', points: [{ kind: 'empty_box', where: 'зелёная коробка в плитке справа', at: [650, 780], photo: 1 }] },
+    { zone: 'низ-центр', points: [{ kind: 'box_with_cable', where: 'у пола по центру', at: [925, 405], photo: 1 }] },
+    { zone: 'верх-лево', points: [] }
+  ],
+  unclear: ['изогнутая полоска слева']
+};
+
+test('два прохода: мелкая коробка из узкого прохода добавляется, одну и ту же точку не считаем дважды', async () => {
+  delete process.env.SCAN_PASSES;
+  const calls = mockPasses({ main: mainScan, extra: extraScan });
+  const scan = await scanSite(img);
+  assert.deepEqual(calls.sort(), ['extra', 'main']);
+  assert.equal(scan.empty_points.length, 2);                       // зелёная коробка + подрозетник у пола (дубль схлопнут)
+  assert.ok(scan.empty_points.some((p) => p.kind === 'empty_box' && /зелёная/.test(p.where)));
+  assert.equal(scan.frames.length, 2);
+  assert.deepEqual(scan.unclear, ['изогнутая полоска слева']);
+});
+
+test('второй проход упал — разбор всё равно возвращается по основному', async () => {
+  delete process.env.SCAN_PASSES;
+  mockPasses({ main: mainScan, extra: {}, extraFails: true });
+  const scan = await scanSite(img);
+  assert.equal(scan.empty_points.length, 1);
+  assert.equal(scan.frames.length, 2);
+});
+
+test('SCAN_PASSES=1 — второй проход не делается (экономия лимита)', async () => {
+  process.env.SCAN_PASSES = '1';
+  const calls = mockPasses({ main: mainScan, extra: extraScan });
+  await scanSite(img);
+  assert.deepEqual(calls, ['main']);
+  delete process.env.SCAN_PASSES;
+});
