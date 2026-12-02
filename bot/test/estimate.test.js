@@ -158,3 +158,12 @@ test('рамки: двойная = 1 связка, тройная = 2; один�
   assert.equal(est.quantities['9.2'], 9);             // (1 + 2 + 0) × 3
   assert.equal(r2.ok, true);
 });
+
+test('normsText для человека не показывает служебный код своей позиции', async () => {
+  const E2 = await import('../src/estimate.js');
+  const user = (await import('../src/store.js')).loadUser(990);
+  const r = E2.addCustomItem(user, { name: 'Саморез', price: 0.1 });
+  E2.setNorm(user, { code: r.code, per: 'point', qty: 3 });
+  assert.match(E2.normsText(user), /c-\S+ Саморез/);
+  assert.match(E2.normsText(user, { forUser: true }), /^9\.1 Гильза[\s\S]*\nСаморез — 3 на каждую точку/m);
+});

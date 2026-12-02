@@ -3,7 +3,7 @@ import { generate } from './llm/gemini.js';
 import { findItem } from './catalog.js';
 import * as E from './estimate.js';
 import { scanSite, scanMessage, scanForPrompt } from './vision.js';
-import { findDuplicate, duplicateMessage } from './site.js';
+import { findDuplicate, duplicateMessage, recordScan } from './site.js';
 
 // Память диалога (реплики + краткий список выполненных действий) хранится в данных пользователя,
 // поэтому переживает перезапуск бота. Нужна, чтобы работали «а ещё добавь», «бетон, скрытая» в ответ на вопрос.
@@ -306,7 +306,10 @@ export async function runAgent(userId, user, { text = '', images = [], photoIds 
   let reply = '';
   let guarded = false;
   const touched = [];
+  const scanBefore = user.siteScan;
+  let marked = false;
   const undo = () => {
+    if (marked) scanBefore.applied = null;
     if (ctx.createdEstimateId) delete user.estimates[ctx.createdEstimateId];
     user.activeId = prevActiveId;
     const est = E.activeEstimate(user);
@@ -358,6 +361,13 @@ export async function runAgent(userId, user, { text = '', images = [], photoIds 
   } catch (e) {
     undo(); // сбой на середине: иначе повтор запроса удвоит уже внесённое
     throw e;
+  }
+
+  // Разбор фото внесён словами («тут монтаж мой») — запоминаем, чтобы то же фото не внеслось второй раз.
+  const ADDS = ['add_item', 'set_item_qty', 'apply_combo', 'add_consumables'];
+  if (scanBefore && user.siteScan === scanBefore && !scanBefore.applied && touched.some((t) => t.ok && ADDS.includes(t.name))) {
+    recordScan(E.activeEstimate(user), scanBefore, 'words');
+    marked = true;
   }
 
   if (!reply) reply = changed ? 'Готово, внёс.' : 'Не понял, уточните, пожалуйста.';

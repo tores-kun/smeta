@@ -162,12 +162,14 @@ export function setNorm(user, { code, per, qty }) {
   return { ok: true, code, name: found.item.name, per: PER_LABELS[per], qty: q };
 }
 
-export function normsText(user) {
+// forUser: служебные коды своих позиций (c-…) человеку не показываем; ИИ коды нужны для set_norm.
+export function normsText(user, { forUser = false } = {}) {
   const norms = getNorms(user);
   if (!norms.length) return '(норм нет)';
   return norms.map((n) => {
     const f = findItem(user.priceData, n.code);
-    return `${n.code} ${f ? f.item.name : '?'} — ${n.qty} ${PER_LABELS[n.per] || n.per}${f && !f.item.price ? ' [ЦЕНА НЕ ЗАДАНА]' : ''}`;
+    const code = forUser ? shownCode(n.code) : n.code;
+    return `${code ? code + ' ' : ''}${f ? f.item.name : '?'} — ${n.qty} ${PER_LABELS[n.per] || n.per}${f && !f.item.price ? ' [ЦЕНА НЕ ЗАДАНА]' : ''}`;
   }).join('\n');
 }
 

@@ -33,10 +33,18 @@ export function findDuplicate(est, photoIds, scan) {
 }
 
 export function duplicateMessage(rec) {
-  return `Это фото уже внесено в эту смету (как «${MODE_TEXT[rec.mode]}»). Повторно не вношу, чтобы не удвоить позиции. Если это другая стена или комната — нажмите кнопку.`;
+  return `Это фото уже внесено в эту смету (${asText(rec.mode)}). Повторно не вношу, чтобы не удвоить позиции. Если это другая стена или комната — нажмите кнопку.`;
 }
 
-const MODE_TEXT = { done: 'уже сделано', todo: 'нужно смонтировать' };
+const MODE_TEXT = { done: 'уже сделано', todo: 'нужно смонтировать', words: 'внесено по вашим словам' };
+
+const asText = (mode) => (mode === 'words' ? MODE_TEXT.words : `как «${MODE_TEXT[mode]}»`);
+
+// Запоминает, что это фото уже внесено в смету (кнопкой или словами) — для защиты от повтора.
+export function recordScan(est, siteScan, mode) {
+  siteScan.applied = mode;
+  (est.sitePhotos || (est.sitePhotos = [])).push({ ids: siteScan.photoIds || [], sig: sceneSig(siteScan.scan), pts: scenePoints(siteScan.scan), mode });
+}
 
 /**
  * mode 'done' — вносим то, что уже установлено (розетки + выключатели);
@@ -47,7 +55,7 @@ export function applySiteScan(user, mode) {
   const scan = user.siteScan?.scan;
   if (!scan) return { ok: false, text: 'Нет разбора фото. Пришлите фото объекта.' };
   if (user.siteScan.applied) {
-    return { ok: false, text: `Это фото уже внесено как «${MODE_TEXT[user.siteScan.applied]}». Отмените кнопкой «↩️ Отменить» или поправьте словами.` };
+    return { ok: false, text: `Это фото уже внесено (${asText(user.siteScan.applied)}). Отмените кнопкой «↩️ Отменить» или поправьте словами.` };
   }
   const t = scanTotals(scan);
   const done = mode === 'done';
@@ -61,8 +69,7 @@ export function applySiteScan(user, mode) {
   E.addQty(user, est, '3.3', points);
   const cons = E.addConsumables(user, est,
     { sockets, sockets_loop: sockets, switches, multi_frames: done ? t.multi : [] }, { additive: true });
-  user.siteScan.applied = mode;
-  (est.sitePhotos || (est.sitePhotos = [])).push({ ids: user.siteScan.photoIds || [], sig: sceneSig(scan), pts: scenePoints(scan), mode });
+  recordScan(est, user.siteScan, mode);
 
   const lines = [`Внёс (${MODE_TEXT[mode]}):`, `— Монтаж розеток и выключателей (3.3): ${points} шт.`];
   if (cons.ok) {

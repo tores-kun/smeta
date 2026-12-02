@@ -290,3 +290,37 @@ test('агент: сбой модели на втором шаге откаты�
   const est = E.activeEstimate(user);
   assert.equal(est?.quantities?.['3.3'], undefined);
 });
+
+test('то же фото после внесения СЛОВАМИ: тоже дубль', async () => {
+  const { applySiteScan } = await import('../src/site.js');
+  const scanJson = JSON.stringify({
+    frames: [{ sockets: 1, at: [100, 100], photo: 1 }, { sockets: 1, at: [200, 500], photo: 1 }, { sockets: 2, at: [700, 100], photo: 1 }],
+    empty_points: [{ kind: 'empty_box', at: [650, 780], photo: 1 }]
+  });
+  const vision = { candidates: [{ content: { role: 'model', parts: [{ text: scanJson }] } }] };
+  const user = loadUser(271);
+  const img = { images: [{ mimeType: 'image/jpeg', data: Buffer.from('x') }], photoIds: ['w-1'] };
+
+  mockGemini([fc('analyze_site_photo', {}), vision]);
+  await runAgent(271, user, img);
+  mockGemini([fc('add_item', { code: '3.3', qty: 5 }), say('Добавил')]);
+  await runAgent(271, user, { text: 'тут монтаж мой' });
+  const before = JSON.stringify(E.activeEstimate(user).quantities);
+
+  mockGemini([fc('analyze_site_photo', {}), vision]);
+  const second = await runAgent(271, user, { ...img, photoIds: ['w-2'] });
+  assert.equal(second.scanned, 'dup');
+  assert.equal(JSON.stringify(E.activeEstimate(user).quantities), before);
+});
+
+test('«Отменить» после внесения словами снимает блок с фото', async () => {
+  const vision = { candidates: [{ content: { role: 'model', parts: [{ text: JSON.stringify({ frames: [{ sockets: 1, at: [1, 1], photo: 1 }, { sockets: 1, at: [500, 500], photo: 1 }, { sockets: 1, at: [900, 900], photo: 1 }] }) }] } }] };
+  const user = loadUser(272);
+  mockGemini([fc('analyze_site_photo', {}), vision]);
+  await runAgent(272, user, { images: [{ mimeType: 'image/jpeg', data: Buffer.from('x') }], photoIds: ['u-1'] });
+  mockGemini([fc('add_item', { code: '3.3', qty: 3 }), say('Добавил')]);
+  const words = await runAgent(272, user, { text: 'добавь 3 точки' });
+  assert.equal(user.siteScan.applied, 'words');
+  words.undo();
+  assert.equal(user.siteScan.applied, null);
+});

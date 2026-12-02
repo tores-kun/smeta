@@ -155,7 +155,7 @@ bot.command('rules', (ctx) => serial(ctx.from.id, async () => {
   const user = loadUser(ctx.from.id);
   const rules = (user.rules || []).map((r, i) => `${i + 1}. ${esc(r)}`).join('\n') || 'пока нет';
   await ctx.reply(
-    `<b>Нормы расхода</b>\n${esc(E.normsText(user))}\n\n<b>Правила и привычки</b>\n${rules}\n\n` +
+    `<b>Нормы расхода</b>\n${esc(E.normsText(user, { forUser: true }))}\n\n<b>Правила и привычки</b>\n${rules}\n\n` +
     'Чтобы изменить, скажите боту: «на точку считай 3 самореза», «перемычек по 2», «забудь правило 1».',
     { parse_mode: 'HTML' }
   );
@@ -166,7 +166,7 @@ async function listEstimates(ctx, user) {
   if (!all.length) return ctx.reply('Смет пока нет.');
   const kb = new InlineKeyboard();
   for (const e of all) {
-    kb.text(`${e.id === user.activeId ? '✅ ' : ''}${e.name} — ${E.fmt(E.totals(user, e).total)}`, `sw:${e.id}`).row();
+    kb.text(`${e.id === user.activeId ? '✅ ' : ''}${e.name} — ${E.fmt(E.totals(user, e).total)}`, `sw:${e.id}`).text('🗑', `del:${e.id}`).row();
   }
   return ctx.reply('Ваши сметы (нажмите, чтобы переключиться):', { reply_markup: kb });
 }
@@ -218,6 +218,26 @@ bot.on('callback_query:data', (ctx) => serial(ctx.from.id, async () => {
     undoStack.delete(ctx.from.id);
     resetHistory(user);
     return ctx.reply('Создана новая смета. Диктуйте работы (можно сразу назвать клиента и адрес).');
+  }
+  if (data.startsWith('del:')) {
+    const target = user.estimates[data.slice(4)];
+    if (!target) return ctx.reply('Смета не найдена.');
+    return ctx.reply(`Удалить «${target.name}» (${E.fmt(E.totals(user, target).total)} ${E.CURRENCY})? Это нельзя отменить.`, {
+      reply_markup: new InlineKeyboard().text('🗑 Да, удалить', `delok:${target.id}`).text('Отмена', 'act:list')
+    });
+  }
+  if (data.startsWith('delok:')) {
+    const target = user.estimates[data.slice(6)];
+    if (!target) return ctx.reply('Смета уже удалена.');
+    delete user.estimates[target.id];
+    if (user.activeId === target.id) {
+      user.activeId = Object.values(user.estimates).sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id || null;
+      undoStack.delete(ctx.from.id);
+      resetHistory(user);
+    }
+    saveUser(ctx.from.id);
+    await ctx.reply(`Смета «${target.name}» удалена.`);
+    return listEstimates(ctx, user);
   }
   if (data.startsWith('sw:')) {
     const target = user.estimates[data.slice(3)];
