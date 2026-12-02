@@ -324,3 +324,24 @@ test('«Отменить» после внесения словами снима
   words.undo();
   assert.equal(user.siteScan.applied, null);
 });
+
+test('фото с подписью: подпись выполняется (вносится в смету), а не теряется', async () => {
+  const scanJson = JSON.stringify({ frames: [{ sockets: 1, at: [100, 100], photo: 1 }, { sockets: 1, at: [200, 500], photo: 1 }, { sockets: 1, at: [700, 100], photo: 1 }] });
+  const vision = { candidates: [{ content: { role: 'model', parts: [{ text: scanJson }] } }] };
+  const user = loadUser(280);
+  mockGemini([fc('analyze_site_photo', { note: 'чистовой монтаж' }), vision, fc('add_item', { code: '3.3', qty: 3 }), say('Внёс 3 точки.')]);
+  const r = await runAgent(280, user, { text: 'Чистовой монтаж', images: [{ mimeType: 'image/jpeg', data: Buffer.from('x') }], photoIds: ['c-1'] });
+  assert.equal(r.scanned, undefined, 'кнопки выбора не нужны — подпись выполнена');
+  assert.equal(E.activeEstimate(user).quantities['3.3'], 3);
+  assert.equal(user.siteScan.applied, 'words');
+});
+
+test('фото с подписью, но ИИ ничего не внёс: показываем разбор с кнопками', async () => {
+  const scanJson = JSON.stringify({ frames: [{ sockets: 1, at: [100, 100], photo: 1 }, { sockets: 1, at: [200, 500], photo: 1 }, { sockets: 1, at: [700, 100], photo: 1 }] });
+  const vision = { candidates: [{ content: { role: 'model', parts: [{ text: scanJson }] } }] };
+  const user = loadUser(281);
+  mockGemini([fc('analyze_site_photo', {}), vision, say('Что именно монтируете?')]);
+  const r = await runAgent(281, user, { text: 'монтаж', images: [{ mimeType: 'image/jpeg', data: Buffer.from('x') }], photoIds: ['c-2'] });
+  assert.equal(r.scanned, 'scan');
+  assert.match(r.reply, /Что именно монтируете\?[\s\S]*Разобрал фото объекта/);
+});
