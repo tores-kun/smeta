@@ -17,7 +17,8 @@ export function loadUser(id) {
   let data;
   try {
     data = JSON.parse(fs.readFileSync(fileOf(id), 'utf8'));
-  } catch {
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e; // битый/нечитаемый файл не должен превращаться в пустого пользователя
     data = { priceData: defaultPriceData(), estimates: {}, activeId: null };
   }
   if (mergeNewDefaultItems(data.priceData)) saveUser(id, data);

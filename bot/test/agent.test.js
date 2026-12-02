@@ -278,3 +278,15 @@ test('то же фото второй раз: бот не вносит, а пр�
   assert.equal(applySiteScan(user, 'done').ok, false, 'кнопки разбора заблокированы');
   assert.equal(JSON.stringify(E.activeEstimate(user).quantities), before, 'смета не изменилась');
 });
+
+test('агент: сбой модели на втором шаге откатывает уже внесённое', async () => {
+  let i = 0;
+  globalThis.fetch = async () => {
+    if (i++ === 0) return { ok: true, json: async () => fc('add_item', { code: '3.3', qty: 6 }), text: async () => '' };
+    return { ok: false, status: 400, text: async () => 'boom' };
+  };
+  const user = loadUser(202);
+  await assert.rejects(runAgent(202, user, { text: 'шесть розеток' }));
+  const est = E.activeEstimate(user);
+  assert.equal(est?.quantities?.['3.3'], undefined);
+});

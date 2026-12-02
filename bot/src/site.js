@@ -74,7 +74,7 @@ export function applySiteScan(user, mode) {
   return {
     ok: true,
     text: lines.join('\n') + `\n\n💰 Итого: ${E.fmt(t2.total)} ${E.CURRENCY} · ${t2.count} поз.`,
-    undo: () => E.restore(est, before),
+    undo: () => { E.restore(est, before); user.siteScan.applied = null; },
     note: `Пользователь нажал кнопку «${MODE_TEXT[mode]}»: внесено монтаж 3.3 × ${points} и расходники по нормам (допущение: все розетки — шлейфы).`
   };
 }

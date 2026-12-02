@@ -306,6 +306,13 @@ export async function runAgent(userId, user, { text = '', images = [], photoIds 
   let reply = '';
   let guarded = false;
   const touched = [];
+  const undo = () => {
+    if (ctx.createdEstimateId) delete user.estimates[ctx.createdEstimateId];
+    user.activeId = prevActiveId;
+    const est = E.activeEstimate(user);
+    if (est && snapBefore) E.restore(est, snapBefore);
+  };
+  try {
   for (let step = 0; step < 8; step++) {
     const data = await generate({
       systemInstruction: { parts: [{ text: systemPrompt(user, E.activeEstimate(user)) }] },
@@ -348,6 +355,11 @@ export async function runAgent(userId, user, { text = '', images = [], photoIds 
     contents.push({ role: 'user', parts: responses });
   }
 
+  } catch (e) {
+    undo(); // сбой на середине: иначе повтор запроса удвоит уже внесённое
+    throw e;
+  }
+
   if (!reply) reply = changed ? 'Готово, внёс.' : 'Не понял, уточните, пожалуйста.';
   reply = clean(reply);
 
@@ -356,12 +368,6 @@ export async function runAgent(userId, user, { text = '', images = [], photoIds 
   user.history = hist.slice(-HISTORY_LIMIT);
   user.pending = [];
 
-  const undo = () => {
-    if (ctx.createdEstimateId) delete user.estimates[ctx.createdEstimateId];
-    user.activeId = prevActiveId;
-    const est = E.activeEstimate(user);
-    if (est && snapBefore) E.restore(est, snapBefore);
-  };
   return { reply, changed, undo, scanned: ctx.forcedKind };
 }
 

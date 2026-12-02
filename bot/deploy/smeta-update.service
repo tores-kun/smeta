@@ -1,0 +1,7 @@
+[Unit]
+Description=Обновление кода бота «Смета электрика» из GitHub
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/smeta/bot/deploy/auto-update.sh

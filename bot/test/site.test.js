@@ -124,3 +124,10 @@ test('отмена внесения фото убирает запись — т�
   r.undo();
   assert.equal(findDuplicate(E.activeEstimate(u), ['id-1'], scene()), null);
 });
+
+test('после «Отменить» кнопки разбора снова работают', () => {
+  const u = prepared(303);
+  const r = applySiteScan(u, 'todo');
+  r.undo();
+  assert.equal(applySiteScan(u, 'done').ok, true);
+});

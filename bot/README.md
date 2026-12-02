@@ -41,7 +41,7 @@ npm start
 ```bash
 # от root
 useradd -r -s /usr/sbin/nologin smeta
-git clone -b claude/telegram-estimate-bot-lvocpz https://github.com/tores-kun/smeta.git /opt/smeta
+git clone https://github.com/tores-kun/smeta.git /opt/smeta
 cd /opt/smeta/bot
 npm ci --omit=dev
 mkdir -p data                       # папка должна существовать до старта сервиса
@@ -52,7 +52,12 @@ systemctl daemon-reload && systemctl enable --now smeta-bot
 journalctl -u smeta-bot -f          # логи
 ```
 
-Обновление (от root): `cd /opt/smeta && git pull && cd bot && npm ci --omit=dev && chown -R smeta:smeta /opt/smeta && systemctl restart smeta-bot`.
+Автообновление (от root): таймер каждые 5 минут тянет `main`, ставит зависимости, гоняет тесты и перезапускает бота.
+```bash
+cp /opt/smeta/bot/deploy/smeta-update.{service,timer} /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now smeta-update.timer
+journalctl -u smeta-update            # что и когда обновлялось
+```
 Резервная копия: папка `data/` (прайсы и сметы пользователей).
 
 ## Тесты
