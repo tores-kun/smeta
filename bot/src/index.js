@@ -161,14 +161,15 @@ bot.command('rules', (ctx) => serial(ctx.from.id, async () => {
   );
 }));
 
-async function listEstimates(ctx, user) {
+async function listEstimates(ctx, user, { del = false } = {}) {
   const all = Object.values(user.estimates).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 15);
   if (!all.length) return ctx.reply('Смет пока нет.');
   const kb = new InlineKeyboard();
   for (const e of all) {
-    kb.text(`${e.id === user.activeId ? '✅ ' : ''}${e.name} — ${E.fmt(E.totals(user, e).total)}`, `sw:${e.id}`).text('🗑', `del:${e.id}`).row();
+    kb.text(`${del ? '🗑 ' : e.id === user.activeId ? '✅ ' : ''}${e.name} — ${E.fmt(E.totals(user, e).total)}`, `${del ? 'del' : 'sw'}:${e.id}`).row();
   }
-  return ctx.reply('Ваши сметы (нажмите, чтобы переключиться):', { reply_markup: kb });
+  if (!del) kb.text('🗑 Удалить смету…', 'act:dellist');
+  return ctx.reply(del ? 'Какую смету удалить?' : 'Ваши сметы (нажмите, чтобы переключиться):', { reply_markup: kb });
 }
 bot.command('list', (ctx) => serial(ctx.from.id, () => listEstimates(ctx, loadUser(ctx.from.id))));
 
@@ -210,6 +211,7 @@ bot.on('callback_query:data', (ctx) => serial(ctx.from.id, async () => {
   if (data === 'act:xlsx') return est && sendFile(ctx, user, est, 'xlsx');
   if (data === 'act:undo') return doUndo(ctx);
   if (data === 'act:list') return listEstimates(ctx, user);
+  if (data === 'act:dellist') return listEstimates(ctx, user, { del: true });
   if (data === 'act:new') {
     const n = E.newEstimate();
     user.estimates[n.id] = n;
