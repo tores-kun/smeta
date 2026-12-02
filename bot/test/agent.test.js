@@ -204,3 +204,14 @@ test('фото стены: рамки передаются через multi_fram
   assert.match(seen[0].systemInstruction.parts[0].text, /двойная рамка = 1 связка/i);
   assert.ok(seen[0].tools[0].functionDeclarations.find((t) => t.name === 'add_consumables').parameters.properties.multi_frames);
 });
+
+test('фото стены: правила про точки без механизма (пустая коробка и подрозетник с торчащим проводом)', async () => {
+  const user = loadUser(251);
+  const seen = mockGemini([say('ок')]);
+  await runAgent(251, user, { text: 'привет' });
+  const sys = seen[0].systemInstruction.parts[0].text;
+  assert.match(sys, /ТОЧКИ БЕЗ МЕХАНИЗМА/);
+  assert.match(sys, /торчит провод/);
+  assert.match(sys, /ПО КАЖДОЙ точке без механизма СПРОСИ, что в неё ставим/);
+  assert.match(sys, /круглое отверстие под вытяжку/);
+});
