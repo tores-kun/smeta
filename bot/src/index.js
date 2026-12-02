@@ -7,6 +7,7 @@ import { buildXlsx } from './export/xlsx.js';
 import * as E from './estimate.js';
 import { applySiteScan } from './site.js';
 import { scanMessage } from './vision.js';
+import { startStatus } from './status.js';
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
 if (!token) {
@@ -230,17 +231,21 @@ async function download(ctx, fileId) {
   return Buffer.from(await res.arrayBuffer());
 }
 
-function withTyping(ctx, fn) {
-  const tick = () => ctx.replyWithChatAction('typing').catch(() => {});
-  tick();
-  const timer = setInterval(tick, 4500);
-  return fn().finally(() => clearInterval(timer));
-}
+// Обёртка Telegram для статуса долгой операции (см. status.js).
+const ioOf = (ctx) => ({
+  typing: () => ctx.replyWithChatAction('typing'),
+  send: async (text, opts) => (await ctx.reply(text, opts)).message_id,
+  edit: (id, text, opts) => ctx.api.editMessageText(ctx.chat.id, id, text, opts),
+  del: (id) => ctx.api.deleteMessage(ctx.chat.id, id)
+});
 
 async function handleInput(ctx, input) {
   const userId = ctx.from.id;
-  return serial(userId, () => withTyping(ctx, async () => {
+  return serial(userId, async () => {
     const user = loadUser(userId);
+    const hasPhoto = !!input.images?.length;
+    // Фото разбирается долго — статус показываем сразу, для текста — если ждём дольше 5 секунд.
+    const status = startStatus(ioOf(ctx), hasPhoto ? '📷 Разбираю фото' : '⏳ Думаю', { delayMs: hasPhoto ? 0 : 5000 });
     try {
       const { reply, changed, undo, scanned } = await runAgent(userId, user, input);
       if (changed) undoStack.set(userId, undo);
@@ -249,22 +254,29 @@ async function handleInput(ctx, input) {
       const t = est ? E.totals(user, est) : null;
       const footer = !scanned && t && t.count ? `\n\n💰 Итого: ${E.fmt(t.total)} ${E.CURRENCY} · ${t.count} поз.` : '';
       const parts = chunks(reply + footer);
-      for (let i = 0; i < parts.length; i++) {
-        const kb = scanned === 'dup' ? dupKeyboard() : scanned ? siteKeyboard() : keyboard(!!(t && t.count), undoStack.has(userId));
+      const kb = scanned === 'dup' ? dupKeyboard() : scanned ? siteKeyboard() : keyboard(!!(t && t.count), undoStack.has(userId));
+      // Первая часть заменяет статус; остальные — новыми сообщениями, кнопки — под последней.
+      await status.finish(parts[0], parts.length === 1 ? { reply_markup: kb } : undefined);
+      for (let i = 1; i < parts.length; i++) {
         await ctx.reply(parts[i], { reply_markup: i === parts.length - 1 ? kb : undefined });
       }
+      const ms = status.elapsed();
+      if (ms > 15000) console.warn(`[${userId}] медленная обработка: ${Math.round(ms / 1000)} с`);
     } catch (e) {
       console.error('agent error:', e);
       saveUser(userId); // сообщение сохранено как «необработанное» и учтётся в следующем ответе
       const quota = /429|RESOURCE_EXHAUSTED/.test(e.message);
       const gone = /Gemini 404/.test(e.message);
-      await ctx.reply(gone
+      const slow = e.status === 504 || /нет ответа за/.test(e.message);
+      await status.finish(gone
         ? '⚠️ Модель Gemini, указанная в настройках, больше недоступна. Обновите бота (git pull) и впишите в .env актуальную GEMINI_MODEL — подробности в журнале.'
         : quota
         ? '⏳ Исчерпан лимит бесплатного ИИ-сервиса (минутный или дневной). Повторите через минуту; если не проходит — лимит сбросится позже.'
+        : slow
+        ? '⏱ ИИ-сервис не ответил вовремя. Повторите запрос. Если так каждый раз — выберите более быструю модель в .env (GEMINI_MODEL / GEMINI_VISION_MODEL).'
         : `⚠️ Не получилось обработать: ${e.message.slice(0, 200)}`);
     }
-  }));
+  });
 }
 
 bot.on('message:text', (ctx) => {

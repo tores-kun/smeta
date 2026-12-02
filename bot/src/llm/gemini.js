@@ -13,11 +13,25 @@ async function call(model, body) {
   if (!key) throw new Error('Не задан GEMINI_API_KEY');
   let lastErr;
   for (let attempt = 0; attempt < 3; attempt++) {
-    const res = await fetch(`${BASE}/${model}:generateContent`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify(body)
-    });
+    const ms = Number(process.env.GEMINI_TIMEOUT_MS) || 60000;
+    const t0 = Date.now();
+    let res;
+    try {
+      res = await fetch(`${BASE}/${model}:generateContent`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(ms)
+      });
+    } catch (e) {
+      if (e?.name === 'TimeoutError' || e?.name === 'AbortError') {
+        // Медленную модель на тех же условиях не повторяем — сразу пробуем запасную.
+        throw Object.assign(new Error(`Gemini (${model}): нет ответа за ${Math.round(ms / 1000)} с`), { status: 504 });
+      }
+      throw e;
+    }
+    const took = Date.now() - t0;
+    if (took > 10000) console.warn(`Gemini ${model}: медленный ответ ${took} мс`);
     if (res.ok) return res.json();
     const text = await res.text();
     lastErr = Object.assign(new Error(`Gemini ${res.status} (${model}): ${text.slice(0, 300)}`), { status: res.status });
@@ -44,7 +58,7 @@ export function pickNewest(models, lite) {
 async function discover(lite) {
   const slot = lite ? 'lite' : 'main';
   if (found[slot]) return found[slot];
-  const res = await fetch(`${BASE}?pageSize=200`, { headers: { 'x-goog-api-key': process.env.GEMINI_API_KEY } });
+  const res = await fetch(`${BASE}?pageSize=200`, { headers: { 'x-goog-api-key': process.env.GEMINI_API_KEY }, signal: AbortSignal.timeout(15000) });
   if (!res.ok) return null;
   const name = pickNewest((await res.json()).models || [], lite);
   if (name) {
@@ -78,7 +92,7 @@ export async function generate(body, { model } = {}) {
   try {
     return await callWithDiscovery(primary, body);
   } catch (e) {
-    if (![429, 500, 503].includes(e.status)) throw e;
+    if (![429, 500, 503, 504].includes(e.status)) throw e;
     const fb = FALLBACK();
     if (fb && fb !== primary) return callWithDiscovery(fb, body);
     const lite = await discover(true).catch(() => null);

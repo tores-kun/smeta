@@ -82,3 +82,36 @@ test('generate: можно указать модель для конкретно
   await generate({ contents: [] }, { model: 'gemini-4-hydrogen' });
   assert.match(urls[0], /gemini-4-hydrogen:generateContent/);
 });
+
+test('таймаут: зависший запрос обрывается и без пауз переключается на запасную модель', async () => {
+  const prevT = process.env.GEMINI_TIMEOUT_MS;
+  const prevM = process.env.GEMINI_MODEL;
+  process.env.GEMINI_TIMEOUT_MS = '80';
+  process.env.GEMINI_MODEL = 'gemini-3.8-flash';
+  const urls = [];
+  globalThis.fetch = (url, opts = {}) => {
+    const u = String(url);
+    urls.push(u);
+    if (/gemini-3\.8-flash:generateContent/.test(u)) {
+      // зависает, пока не сработает AbortSignal.timeout
+      return new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'TimeoutError' }))));
+    }
+    if (u.includes('/models?pageSize')) return Promise.resolve({ ok: true, json: async () => ({ models: [M('gemini-3.8-flash'), M('gemini-3.5-flash-lite')] }) });
+    return Promise.resolve({ ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: 'быстро' }] } }] }) });
+  };
+  const keepAlive = setTimeout(() => {}, 5000); // AbortSignal.timeout не держит процесс — в тесте держим сами
+  try {
+    const t0 = Date.now();
+    const r = await generate({ contents: [] });
+    assert.equal(r.candidates[0].content.parts[0].text, 'быстро');
+    assert.ok(urls.some((u) => /gemini-3\.5-flash-lite:generateContent/.test(u)));
+    assert.equal(urls.filter((u) => /gemini-3\.8-flash:generateContent/.test(u)).length, 1, 'медленную модель не повторяем');
+    assert.ok(Date.now() - t0 < 1500);
+  } finally {
+    clearTimeout(keepAlive);
+    process.env.GEMINI_TIMEOUT_MS = prevT ?? '';
+    if (prevT === undefined) delete process.env.GEMINI_TIMEOUT_MS;
+    process.env.GEMINI_MODEL = prevM;
+    if (prevM === undefined) delete process.env.GEMINI_MODEL;
+  }
+});
