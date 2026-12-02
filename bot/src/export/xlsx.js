@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs';
-import { buildRows, totals, CURRENCY } from '../estimate.js';
+import { buildRows, totals, shownCode, CURRENCY } from '../estimate.js';
 
 export async function buildXlsx(user, est) {
   const t = totals(user, est);
@@ -26,7 +26,7 @@ export async function buildXlsx(user, est) {
       ws.mergeCells(row.number, 1, row.number, 6);
       row.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEEF2F7' } };
     } else {
-      const row = ws.addRow([r.code, r.name, r.unit, r.price, r.qty, null]);
+      const row = ws.addRow([shownCode(r.code) || '•', r.name, r.unit, r.price, r.qty, null]);
       row.getCell(6).value = { formula: `D${row.number}*E${row.number}`, result: r.sum };
       row.getCell(2).alignment = { wrapText: true, vertical: 'top' };
     }

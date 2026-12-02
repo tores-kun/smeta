@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import PDFDocument from 'pdfkit';
-import { buildRows, totals, fmt, CURRENCY } from '../estimate.js';
+import { buildRows, totals, fmt, shownCode, CURRENCY } from '../estimate.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FONT = path.resolve(HERE, '../../fonts/DejaVuSans.ttf');
@@ -86,7 +86,7 @@ export function buildPdf(user, est) {
     const h = Math.max(doc.heightOfString(r.name, { width: cols[1] - 6 }), 10) + 8;
     ensure(h);
     doc.font(FONT).fontSize(8.5).fillColor('#222');
-    doc.text(r.code, xs[0] + 3, y + 4, { width: cols[0] - 6, lineBreak: false });
+    doc.text(shownCode(r.code) || '•', xs[0] + 3, y + 4, { width: cols[0] - 6, lineBreak: false });
     doc.text(r.name, xs[1] + 3, y + 4, { width: cols[1] - 6 });
     doc.text(r.unit || '', xs[2] + 3, y + 4, { width: cols[2] - 6, lineBreak: false });
     doc.text(fmt(r.price), xs[3] + 3, y + 4, { width: cols[3] - 6, align: 'right', lineBreak: false });

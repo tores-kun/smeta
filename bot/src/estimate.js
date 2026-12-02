@@ -42,7 +42,7 @@ export const touch = (est) => { est.updatedAt = Date.now(); };
 
 export function snapshot(est) {
   const { name, client, address, date, comment, quantities } = est;
-  return JSON.parse(JSON.stringify({ name, client, address, date, comment, quantities, adjustments: est.adjustments || [] }));
+  return JSON.parse(JSON.stringify({ name, client, address, date, comment, quantities, adjustments: est.adjustments || [], consumablesApplied: est.consumablesApplied || {} }));
 }
 export function restore(est, snap) {
   Object.assign(est, JSON.parse(JSON.stringify(snap)));
@@ -185,22 +185,31 @@ export function addConsumables(user, est, a = {}) {
   const byCode = new Map();
   for (const norm of getNorms(user)) {
     const add = norm.qty * (counts[norm.per] || 0);
-    if (add > 0) byCode.set(norm.code, (byCode.get(norm.code) || 0) + add);
+    if (add > 0) byCode.set(norm.code, round2((byCode.get(norm.code) || 0) + add));
   }
   if (!byCode.size) return { ok: false, error: 'По сохранённым нормам расходников к добавлению нет (нулевые количества точек или нет норм)' };
+  // Повторный вызов ПЕРЕСЧИТЫВАЕТ расходники, а не прибавляет: снимаем то, что это место добавило раньше,
+  // и ставим новое (правки руками поверх сохраняются). Поэтому количества — итоги по всей смете.
+  const prev = est.consumablesApplied || {};
+  const codes = new Set([...Object.keys(prev), ...byCode.keys()]);
   const applied = [];
-  let added_sum = 0;
-  for (const [code, qty] of byCode) {
-    const r = addQty(user, est, code, round2(qty));
+  let total = 0;
+  for (const code of codes) {
+    const target = Math.max(0, round2((est.quantities[code] || 0) - (prev[code] || 0) + (byCode.get(code) || 0)));
+    const r = setQty(user, est, code, target);
     if (!r.ok) return r;
-    applied.push({ ...r, added: round2(qty) });
-    added_sum += round2(qty) * r.price;
+    if (byCode.has(code)) {
+      applied.push({ ...r, from_norms: byCode.get(code) });
+      total += byCode.get(code) * r.price;
+    }
   }
+  est.consumablesApplied = Object.fromEntries(byCode);
   const price_missing = applied.filter((l) => !l.price).map((l) => ({ code: l.code, name: l.name }));
   return {
     ok: true,
     applied,
-    added_sum: round2(added_sum),
+    consumables_sum: round2(total),
+    added_sum: round2(total),
     ...(price_missing.length ? { price_missing, note: 'У этих позиций в прайсе цена 0 — спроси у пользователя цену за штуку и вызови set_item_price' } : {})
   };
 }
@@ -245,6 +254,7 @@ export function buildRows(user, est) {
   return rows;
 }
 
+export const shownCode = (code) => (/^\d+(\.\d+)*$/.test(code) ? code : '');
 export const fmt = (n) => new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
 
 export function addCustomItem(user, { name, unit, price, category_id }) {

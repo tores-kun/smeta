@@ -118,3 +118,33 @@ test('нормы: изменение и удаление; неизвестная
   assert.equal(E.setNorm(u, { code: '99.9', per: 'point', qty: 1 }).ok, false);
   assert.equal(E.setNorm(u, { code: '9.1', per: 'everything', qty: 1 }).ok, false);
 });
+
+test('расходники: повторный вызов пересчитывает, а не прибавляет (баг «42 гильзы вместо 21»)', () => {
+  const [u, est] = fresh(114);
+  E.setPrice(u, '9.1', 1);
+  E.addConsumables(u, est, { sockets_loop: 7 });                    // «по умолчанию»
+  assert.equal(est.quantities['9.1'], 21);
+  E.addConsumables(u, est, { sockets_loop: 7, post_links: 1 });     // «одна двойная» — модель снова передала розетки
+  assert.equal(est.quantities['9.1'], 21);                          // не 42
+  assert.equal(est.quantities['9.2'], 3);
+  E.addConsumables(u, est, { sockets_loop: 5, switches: 2, post_links: 1 }); // пользователь уточнил
+  assert.equal(est.quantities['9.1'], 17);                          // 5×3 + 2×1
+});
+
+test('расходники: ручная правка поверх расчёта сохраняется, откат возвращает прежние количества', () => {
+  const [u, est] = fresh(115);
+  E.addConsumables(u, est, { sockets_loop: 7 });
+  E.setQty(u, est, '9.1', 30);                                      // вручную +9
+  const snap = E.snapshot(est);
+  E.addConsumables(u, est, { sockets_loop: 7 });
+  assert.equal(est.quantities['9.1'], 30);
+  E.addConsumables(u, est, { sockets_loop: 4 });
+  assert.equal(est.quantities['9.1'], 21);                          // 30 − 21 + 12
+  E.restore(est, snap);
+  assert.deepEqual(est.consumablesApplied, { '9.1': 21 });
+});
+
+test('отображение: у собственных позиций нет «c-…» кода', () => {
+  assert.equal(E.shownCode('3.3'), '3.3');
+  assert.equal(E.shownCode('c-mx5qd0ikp7dsl'), '');
+});

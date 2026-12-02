@@ -45,7 +45,7 @@ function summaryHtml(user, est) {
   const lines = [head.join('\n'), ''];
   for (const r of E.buildRows(user, est)) {
     if (r.type === 'cat') lines.push(`\n<b>${esc(r.title)}</b>`);
-    else lines.push(`${esc(r.code)} ${esc(r.name)} — ${num(r.qty)} ${esc(r.unit)} × ${E.fmt(r.price)} = <b>${E.fmt(r.sum)}</b>`);
+    else lines.push(`${esc(E.shownCode(r.code))}${E.shownCode(r.code) ? ' ' : '• '}${esc(r.name)} — ${num(r.qty)} ${esc(r.unit)} × ${E.fmt(r.price)} = <b>${E.fmt(r.sum)}</b>`);
   }
   if (!t.count) lines.push('Пока нет ни одной позиции.');
   if (t.adjustments.length) {
