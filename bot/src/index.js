@@ -10,6 +10,7 @@ import { scanMessage } from './vision.js';
 import { startStatus } from './status.js';
 import { keyStatus } from './llm/gemini.js';
 import { groqKeyStatus } from './llm/groq.js';
+import { staleKeyboards } from './stale.js';
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
 if (!token) {
@@ -19,6 +20,7 @@ if (!token) {
 const allowed = new Set((process.env.ALLOWED_USER_IDS || '').split(',').map((s) => s.trim()).filter(Boolean));
 
 const bot = new Bot(token);
+bot.api.config.use(staleKeyboards());
 const undoStack = new Map(); // userId -> функция отката последнего изменения
 
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -161,15 +163,22 @@ bot.command('rules', (ctx) => serial(ctx.from.id, async () => {
   );
 }));
 
-async function listEstimates(ctx, user, { del = false } = {}) {
+// edit: правим сообщение меню на месте (для шагов внутри меню), а не шлём новое.
+async function menu(ctx, text, kb, edit) {
+  if (edit) { try { return await ctx.editMessageText(text, { reply_markup: kb }); } catch { /* не вышло — пришлём новым */ } }
+  return ctx.reply(text, { reply_markup: kb });
+}
+
+async function listEstimates(ctx, user, { del = false, edit = false, note = '' } = {}) {
   const all = Object.values(user.estimates).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 15);
-  if (!all.length) return ctx.reply('Смет пока нет.');
+  if (!all.length) return menu(ctx, `${note}Смет пока нет.`.trim(), undefined, edit);
   const kb = new InlineKeyboard();
   for (const e of all) {
     kb.text(`${del ? '🗑 ' : e.id === user.activeId ? '✅ ' : ''}${e.name} — ${E.fmt(E.totals(user, e).total)}`, `${del ? 'del' : 'sw'}:${e.id}`).row();
   }
-  if (!del) kb.text('🗑 Удалить смету…', 'act:dellist');
-  return ctx.reply(del ? 'Какую смету удалить?' : 'Ваши сметы (нажмите, чтобы переключиться):', { reply_markup: kb });
+  if (del) kb.text('← Назад', 'lst:back');
+  else kb.text('🗑 Удалить смету…', 'act:dellist');
+  return menu(ctx, note + (del ? 'Какую смету удалить?' : 'Ваши сметы (нажмите, чтобы переключиться):'), kb, edit);
 }
 bot.command('list', (ctx) => serial(ctx.from.id, () => listEstimates(ctx, loadUser(ctx.from.id))));
 
@@ -201,6 +210,8 @@ bot.on('callback_query:data', (ctx) => serial(ctx.from.id, async () => {
   if (data === 'site:todo' || data === 'site:done') {
     const r = applySiteScan(user, data === 'site:done' ? 'done' : 'todo');
     if (!r.ok) return ctx.reply(r.text);
+    // Сообщение с разбором остаётся в ленте, но уже без кнопок и с пометкой, что выбрано.
+    await ctx.editMessageText(`${ctx.callbackQuery.message?.text || 'Разбор фото'}\n\n✅ Внесено: ${data === 'site:done' ? 'уже сделано' : 'нужно смонтировать'}`).catch(() => {});
     undoStack.set(ctx.from.id, r.undo);
     noteHistory(user, r.note);
     saveUser(ctx.from.id);
@@ -211,7 +222,8 @@ bot.on('callback_query:data', (ctx) => serial(ctx.from.id, async () => {
   if (data === 'act:xlsx') return est && sendFile(ctx, user, est, 'xlsx');
   if (data === 'act:undo') return doUndo(ctx);
   if (data === 'act:list') return listEstimates(ctx, user);
-  if (data === 'act:dellist') return listEstimates(ctx, user, { del: true });
+  if (data === 'act:dellist') return listEstimates(ctx, user, { del: true, edit: true });
+  if (data === 'lst:back') return listEstimates(ctx, user, { edit: true });
   if (data === 'act:new') {
     const n = E.newEstimate();
     user.estimates[n.id] = n;
@@ -224,9 +236,8 @@ bot.on('callback_query:data', (ctx) => serial(ctx.from.id, async () => {
   if (data.startsWith('del:')) {
     const target = user.estimates[data.slice(4)];
     if (!target) return ctx.reply('Смета не найдена.');
-    return ctx.reply(`Удалить «${target.name}» (${E.fmt(E.totals(user, target).total)} ${E.CURRENCY})? Это нельзя отменить.`, {
-      reply_markup: new InlineKeyboard().text('🗑 Да, удалить', `delok:${target.id}`).text('Отмена', 'act:list')
-    });
+    return menu(ctx, `Удалить «${target.name}» (${E.fmt(E.totals(user, target).total)} ${E.CURRENCY})? Это нельзя отменить.`,
+      new InlineKeyboard().text('🗑 Да, удалить', `delok:${target.id}`).text('Отмена', 'lst:back'), true);
   }
   if (data.startsWith('delok:')) {
     const target = user.estimates[data.slice(6)];
@@ -238,8 +249,7 @@ bot.on('callback_query:data', (ctx) => serial(ctx.from.id, async () => {
       resetHistory(user);
     }
     saveUser(ctx.from.id);
-    await ctx.reply(`Смета «${target.name}» удалена.`);
-    return listEstimates(ctx, user);
+    return listEstimates(ctx, user, { edit: true, note: `Смета «${target.name}» удалена.\n\n` });
   }
   if (data.startsWith('sw:')) {
     const target = user.estimates[data.slice(3)];
@@ -248,6 +258,7 @@ bot.on('callback_query:data', (ctx) => serial(ctx.from.id, async () => {
     saveUser(ctx.from.id);
     undoStack.delete(ctx.from.id);
     resetHistory(user);
+    await ctx.deleteMessage().catch(() => {}); // меню выбора больше не нужно
     return sendSummary(ctx, user, target, keyboard(true, false));
   }
 }));
