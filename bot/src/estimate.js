@@ -42,7 +42,7 @@ export const touch = (est) => { est.updatedAt = Date.now(); };
 
 export function snapshot(est) {
   const { name, client, address, date, comment, quantities } = est;
-  return JSON.parse(JSON.stringify({ name, client, address, date, comment, quantities, adjustments: est.adjustments || [], consumablesApplied: est.consumablesApplied || {} }));
+  return JSON.parse(JSON.stringify({ name, client, address, date, comment, quantities, adjustments: est.adjustments || [], consumablesApplied: est.consumablesApplied || {}, sitePhotos: est.sitePhotos || [] }));
 }
 export function restore(est, snap) {
   Object.assign(est, JSON.parse(JSON.stringify(snap)));

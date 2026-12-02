@@ -3,6 +3,7 @@ import { generate } from './llm/gemini.js';
 import { findItem } from './catalog.js';
 import * as E from './estimate.js';
 import { scanSite, scanMessage, scanForPrompt } from './vision.js';
+import { findDuplicate, duplicateMessage } from './site.js';
 
 // Память диалога (реплики + краткий список выполненных действий) хранится в данных пользователя,
 // поэтому переживает перезапуск бота. Нужна, чтобы работали «а ещё добавь», «бетон, скрытая» в ответ на вопрос.
@@ -206,8 +207,11 @@ async function runTool(user, name, args, ctx) {
     case 'analyze_site_photo': {
       if (!ctx.images?.length) return { ok: false, error: 'В этом сообщении нет фото. Попроси прислать фото объекта.' };
       const scan = await scanSite(ctx.images, String(args.note || ''));
-      user.siteScan = { at: E.todayISO(), scan };
-      ctx.forcedReply = scanMessage(scan);
+      const dup = findDuplicate(E.activeEstimate(user), ctx.photoIds, scan);
+      // Дубль: ничего не вносим, показываем одну кнопку «Внести всё равно»; applied блокирует кнопки разбора.
+      user.siteScan = { at: E.todayISO(), scan, photoIds: ctx.photoIds, ...(dup ? { applied: dup.mode } : {}) };
+      ctx.forcedReply = dup ? duplicateMessage(dup) : scanMessage(scan);
+      ctx.forcedKind = dup ? 'dup' : 'scan';
       return { ok: true, scan };
     }
     case 'add_consumables': return E.addConsumables(user, needEst(), args);
@@ -277,11 +281,11 @@ const CLAIM = /(?<![а-яё])(добавил[аи]?|внёс|внес|внесл
  * @param {{text?: string, images?: {mimeType: string, data: Buffer}[]}} input
  * @returns {{reply: string, changed: boolean, undo: () => void}}
  */
-export async function runAgent(userId, user, { text = '', images = [] }) {
+export async function runAgent(userId, user, { text = '', images = [], photoIds = [] }) {
   const estBefore = E.activeEstimate(user);
   const prevActiveId = user.activeId;
   const snapBefore = estBefore ? E.snapshot(estBefore) : null;
-  const ctx = { createdEstimateId: null, images, forcedReply: null };
+  const ctx = { createdEstimateId: null, images, photoIds, forcedReply: null, forcedKind: null };
   let changed = false;
 
   const hist = user.history || (user.history = []);
@@ -358,7 +362,7 @@ export async function runAgent(userId, user, { text = '', images = [] }) {
     const est = E.activeEstimate(user);
     if (est && snapBefore) E.restore(est, snapBefore);
   };
-  return { reply, changed, undo, scanned: !!ctx.forcedReply };
+  return { reply, changed, undo, scanned: ctx.forcedKind };
 }
 
 export function resetHistory(user) {

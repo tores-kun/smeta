@@ -2,6 +2,40 @@
 import * as E from './estimate.js';
 import { scanTotals } from './vision.js';
 
+// ---------- защита от повторного внесения того же фото ----------
+
+const NEAR = 60; // допуск по координатам (шкала 0–1000)
+
+function sceneSig(scan) {
+  const t = scanTotals(scan);
+  return `${t.sockets}|${t.frames}|${t.switches}|${scan.empty_points.length}`;
+}
+
+function scenePoints(scan) {
+  return [...scan.frames, ...scan.switches, ...scan.empty_points].filter((x) => x.at).map((x) => [x.at[0], x.at[1], x.photo || 1]);
+}
+
+function overlap(a, b) {
+  if (a.length < 3 || b.length < 3) return 0;
+  const matched = a.filter((p) => b.some((q) => q[2] === p[2] && Math.hypot(p[0] - q[0], p[1] - q[1]) < NEAR)).length;
+  return matched / Math.max(a.length, b.length);
+}
+
+// Это то же фото/сцена, что уже внесена в эту смету? Три признака: тот же файл Telegram,
+// та же сигнатура разбора, либо ≥70% предметов на тех же местах (перезалитое фото, чуть другой подсчёт).
+export function findDuplicate(est, photoIds, scan) {
+  for (const rec of est?.sitePhotos || []) {
+    if ((photoIds || []).some((id) => (rec.ids || []).includes(id))) return rec;
+    if (rec.sig === sceneSig(scan)) return rec;
+    if (overlap(scenePoints(scan), rec.pts || []) >= 0.7) return rec;
+  }
+  return null;
+}
+
+export function duplicateMessage(rec) {
+  return `Это фото уже внесено в эту смету (как «${MODE_TEXT[rec.mode]}»). Повторно не вношу, чтобы не удвоить позиции. Если это другая стена или комната — нажмите кнопку.`;
+}
+
 const MODE_TEXT = { done: 'уже сделано', todo: 'нужно смонтировать' };
 
 /**
@@ -28,6 +62,7 @@ export function applySiteScan(user, mode) {
   const cons = E.addConsumables(user, est,
     { sockets, sockets_loop: sockets, switches, multi_frames: done ? t.multi : [] }, { additive: true });
   user.siteScan.applied = mode;
+  (est.sitePhotos || (est.sitePhotos = [])).push({ ids: user.siteScan.photoIds || [], sig: sceneSig(scan), pts: scenePoints(scan), mode });
 
   const lines = [`Внёс (${MODE_TEXT[mode]}):`, `— Монтаж розеток и выключателей (3.3): ${points} шт.`];
   if (cons.ok) {

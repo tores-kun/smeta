@@ -6,6 +6,7 @@ import { buildPdf } from './export/pdf.js';
 import { buildXlsx } from './export/xlsx.js';
 import * as E from './estimate.js';
 import { applySiteScan } from './site.js';
+import { scanMessage } from './vision.js';
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
 if (!token) {
@@ -40,6 +41,10 @@ function keyboard(hasItems, canUndo) {
 
 function siteKeyboard() {
   return new InlineKeyboard().text('🔧 Нужно смонтировать', 'site:todo').text('✅ Уже сделано', 'site:done').row().text('🗂 Мои сметы', 'act:list');
+}
+
+function dupKeyboard() {
+  return new InlineKeyboard().text('➕ Внести всё равно', 'site:again').text('🆕 Новая', 'act:new');
 }
 
 function summaryHtml(user, est) {
@@ -176,6 +181,12 @@ bot.on('callback_query:data', (ctx) => serial(ctx.from.id, async () => {
   await ctx.answerCallbackQuery().catch(() => {});
   const user = loadUser(ctx.from.id);
   const est = E.activeEstimate(user);
+  if (data === 'site:again') {
+    if (!user.siteScan) return ctx.reply('Нет разбора фото. Пришлите фото объекта.');
+    user.siteScan.applied = null;
+    saveUser(ctx.from.id);
+    return ctx.reply(scanMessage(user.siteScan.scan), { reply_markup: siteKeyboard() });
+  }
   if (data === 'site:todo' || data === 'site:done') {
     const r = applySiteScan(user, data === 'site:done' ? 'done' : 'todo');
     if (!r.ok) return ctx.reply(r.text);
@@ -239,7 +250,7 @@ async function handleInput(ctx, input) {
       const footer = !scanned && t && t.count ? `\n\n💰 Итого: ${E.fmt(t.total)} ${E.CURRENCY} · ${t.count} поз.` : '';
       const parts = chunks(reply + footer);
       for (let i = 0; i < parts.length; i++) {
-        const kb = scanned ? siteKeyboard() : keyboard(!!(t && t.count), undoStack.has(userId));
+        const kb = scanned === 'dup' ? dupKeyboard() : scanned ? siteKeyboard() : keyboard(!!(t && t.count), undoStack.has(userId));
         await ctx.reply(parts[i], { reply_markup: i === parts.length - 1 ? kb : undefined });
       }
     } catch (e) {
@@ -277,30 +288,31 @@ bot.on(['message:voice', 'message:audio'], async (ctx) => {
 
 // Несколько фото одним альбомом объединяем в один запрос.
 const albums = new Map();
-async function handleImage(ctx, fileId, mimeType) {
+async function handleImage(ctx, fileId, mimeType, uniqueId) {
   let buf;
   try { buf = await download(ctx, fileId); } catch (e) { return ctx.reply(`⚠️ ${e.message}`); }
   const img = { mimeType, data: buf };
   const caption = ctx.message.caption || '';
   const gid = ctx.message.media_group_id;
-  if (!gid) return handleInput(ctx, { text: caption, images: [img] });
+  if (!gid) return handleInput(ctx, { text: caption, images: [img], photoIds: uniqueId ? [uniqueId] : [] });
   let a = albums.get(gid);
   if (!a) {
-    a = { images: [], caption: '', timer: null };
+    a = { images: [], ids: [], caption: '', timer: null };
     albums.set(gid, a);
   }
   a.images.push(img);
+  if (uniqueId) a.ids.push(uniqueId);
   a.caption = a.caption || caption;
   clearTimeout(a.timer);
   a.timer = setTimeout(() => {
     albums.delete(gid);
-    handleInput(ctx, { text: a.caption, images: a.images });
+    handleInput(ctx, { text: a.caption, images: a.images, photoIds: a.ids });
   }, 1500);
 }
-bot.on('message:photo', (ctx) => handleImage(ctx, ctx.message.photo.at(-1).file_id, 'image/jpeg'));
+bot.on('message:photo', (ctx) => handleImage(ctx, ctx.message.photo.at(-1).file_id, 'image/jpeg', ctx.message.photo.at(-1).file_unique_id));
 bot.on('message:document', (ctx) => {
   const d = ctx.message.document;
-  if (d.mime_type?.startsWith('image/')) return handleImage(ctx, d.file_id, d.mime_type);
+  if (d.mime_type?.startsWith('image/')) return handleImage(ctx, d.file_id, d.mime_type, d.file_unique_id);
   return ctx.reply('Пришлите, пожалуйста, фото (картинкой), голосовое или текст.');
 });
 

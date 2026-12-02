@@ -252,3 +252,28 @@ test('простота: в инструкции — максимум один в
   assert.match(sys, /НЕ задавай вопросов про расходники/);
   assert.doesNotMatch(sys, /как назвать смету/);
 });
+
+test('то же фото второй раз: бот не вносит, а предупреждает; «Внести всё равно» снимает блок', async () => {
+  const { applySiteScan } = await import('../src/site.js');
+  const scanJson = JSON.stringify({
+    frames: [{ sockets: 1, at: [100, 100], photo: 1 }, { sockets: 1, at: [200, 500], photo: 1 }, { sockets: 2, at: [700, 100], photo: 1 }],
+    empty_points: [{ kind: 'empty_box', at: [650, 780], photo: 1 }]
+  });
+  const vision = { candidates: [{ content: { role: 'model', parts: [{ text: scanJson }] } }] };
+  const user = loadUser(270);
+  const img = { images: [{ mimeType: 'image/jpeg', data: Buffer.from('x') }], photoIds: ['uid-1'] };
+
+  mockGemini([fc('analyze_site_photo', {}), vision]);
+  const first = await runAgent(270, user, img);
+  assert.equal(first.scanned, 'scan');
+  assert.equal(applySiteScan(user, 'done').ok, true);
+  const before = JSON.stringify(E.activeEstimate(user).quantities);
+
+  // то же фото присылают ещё раз (другой «загруженный» файл, но те же предметы на тех же местах)
+  mockGemini([fc('analyze_site_photo', {}), vision]);
+  const second = await runAgent(270, user, { ...img, photoIds: ['uid-2'] });
+  assert.equal(second.scanned, 'dup');
+  assert.match(second.reply, /уже внесено в эту смету/);
+  assert.equal(applySiteScan(user, 'done').ok, false, 'кнопки разбора заблокированы');
+  assert.equal(JSON.stringify(E.activeEstimate(user).quantities), before, 'смета не изменилась');
+});

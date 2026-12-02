@@ -79,3 +79,48 @@ test('кнопка вносит поверх текущей сметы без л
   r.undo();
   assert.equal(est.quantities['3.3'], 7);
 });
+
+import { findDuplicate, duplicateMessage } from '../src/site.js';
+
+const at = (y, x, photo = 1) => ({ at: [y, x], photo });
+const scene = (shift = 0) => normalizeScan({
+  frames: [[100, 100], [150, 500], [140, 900], [600, 880], [900, 480], [700, 100]].map(([y, x], i) => ({ sockets: i === 5 ? 2 : 1, ...at(y + shift, x + shift) })),
+  empty_points: [{ kind: 'empty_box', ...at(650 + shift, 780) }, { kind: 'box_with_cable', ...at(920 + shift, 400) }]
+});
+
+test('защита от дубля: тот же файл Telegram (id) — дубль, даже если разбор другой', () => {
+  const u = loadUser(310);
+  u.siteScan = { at: 'x', scan: scene(), photoIds: ['AQAD-same'] };
+  E.setPrice(u, '9.1', 1);
+  applySiteScan(u, 'done');
+  const est = E.activeEstimate(u);
+  assert.ok(findDuplicate(est, ['AQAD-same'], normalizeScan({ frames: [{ sockets: 1 }] })));
+  assert.equal(findDuplicate(est, ['AQAD-other'], normalizeScan({ frames: [{ sockets: 1 }] })), null);
+});
+
+test('защита от дубля: перезалитое то же фото (чуть сдвинутые координаты, другой id) определяется по расположению', () => {
+  const u = loadUser(311);
+  u.siteScan = { at: 'x', scan: scene(), photoIds: ['id-1'] };
+  applySiteScan(u, 'done');
+  const est = E.activeEstimate(u);
+  const dup = findDuplicate(est, ['id-2'], scene(15));        // сдвиг 15 — тот же кадр
+  assert.ok(dup);
+  assert.match(duplicateMessage(dup), /уже внесено в эту смету .*уже сделано/);
+});
+
+test('защита от дубля: другая стена не считается дублем', () => {
+  const u = loadUser(312);
+  u.siteScan = { at: 'x', scan: scene(), photoIds: ['id-1'] };
+  applySiteScan(u, 'done');
+  const other = normalizeScan({ frames: [{ sockets: 1, ...at(300, 300) }, { sockets: 1, ...at(310, 650) }, { sockets: 3, ...at(700, 500) }], switches: [{ keys: 1, ...at(400, 50) }] });
+  assert.equal(findDuplicate(E.activeEstimate(u), ['id-9'], other), null);
+});
+
+test('отмена внесения фото убирает запись — то же фото можно внести снова', () => {
+  const u = loadUser(313);
+  u.siteScan = { at: 'x', scan: scene(), photoIds: ['id-1'] };
+  const r = applySiteScan(u, 'done');
+  assert.ok(findDuplicate(E.activeEstimate(u), ['id-1'], scene()));
+  r.undo();
+  assert.equal(findDuplicate(E.activeEstimate(u), ['id-1'], scene()), null);
+});
